@@ -24,7 +24,11 @@ WS_EX_TOPMOST = 0x00000008
 WS_EX_TRANSPARENT = 0x00000020
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_LAYERED = 0x00080000
+WS_EX_NOREDIRECTIONBITMAP = 0x00200000
 WS_EX_NOACTIVATE = 0x08000000
+
+RGN_ERROR = 0
+NULLREGION = 1
 
 LWA_ALPHA = 0x00000002
 SW_HIDE = 0
@@ -140,6 +144,8 @@ class SavedState:
     orig_flags: int = 0
     orig_color_key: int = 0
     layered_unsupported: bool = False
+    added_layered: bool = False
+    orig_ex_style: int = 0
     applied_alpha: bool = False
     applied_rgn: bool = False
     applied_hide: bool = False
@@ -252,10 +258,16 @@ if IS_WINDOWS:
         user32.GetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int]
         user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
         get_window_long_ptr = user32.GetWindowLongPtrW
+        user32.SetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_ssize_t]
+        user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+        set_window_long_ptr = user32.SetWindowLongPtrW
     else:
         user32.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
         user32.GetWindowLongW.restype = ctypes.c_long
         get_window_long_ptr = user32.GetWindowLongW
+        user32.SetWindowLongW.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_long]
+        user32.SetWindowLongW.restype = ctypes.c_long
+        set_window_long_ptr = user32.SetWindowLongW
 
     user32.SetLayeredWindowAttributes.argtypes = [wt.HWND, wt.COLORREF, wt.BYTE, wt.DWORD]
     user32.SetLayeredWindowAttributes.restype = wt.BOOL
@@ -268,6 +280,8 @@ if IS_WINDOWS:
     user32.GetLayeredWindowAttributes.restype = wt.BOOL
     user32.SetWindowRgn.argtypes = [wt.HWND, wt.HRGN, wt.BOOL]
     user32.SetWindowRgn.restype = ctypes.c_int
+    user32.GetWindowRgn.argtypes = [wt.HWND, wt.HRGN]
+    user32.GetWindowRgn.restype = ctypes.c_int
     user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
     user32.ShowWindow.restype = wt.BOOL
     user32.SetWinEventHook.argtypes = [
@@ -347,6 +361,8 @@ if IS_WINDOWS:
     # gdi32 绑定
     gdi32.CreateRectRgn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
     gdi32.CreateRectRgn.restype = wt.HRGN
+    gdi32.GetRgnBox.argtypes = [wt.HRGN, ctypes.POINTER(wt.RECT)]
+    gdi32.GetRgnBox.restype = ctypes.c_int
     gdi32.DeleteObject.argtypes = [wt.HGDIOBJ]
     gdi32.DeleteObject.restype = wt.BOOL
     gdi32.CreateBitmap.argtypes = [
@@ -478,6 +494,37 @@ def get_session_id() -> int:
     if kernel32.ProcessIdToSessionId(kernel32.GetCurrentProcessId(), ctypes.byref(sid)):
         return int(sid.value)
     return 0
+
+
+def get_last_error() -> int:
+    if not IS_WINDOWS:
+        return 0
+    return int(kernel32.GetLastError())
+
+
+def is_empty_region(hwnd: int) -> Optional[bool]:
+    """检测窗口当前真实裁剪区域是否为空 (0x0)。
+
+    返回 True 表示为空区域；False 表示非空或未设置自定义区域；None 表示检测失败。
+    """
+    if not IS_WINDOWS or not hwnd or not user32.IsWindow(hwnd):
+        return None
+    rgn = gdi32.CreateRectRgn(0, 0, 0, 0)
+    if not rgn:
+        return None
+    try:
+        rgn_type = user32.GetWindowRgn(hwnd, rgn)
+        if rgn_type == RGN_ERROR:
+            return False
+        if rgn_type == NULLREGION:
+            return True
+        rect = wt.RECT()
+        box_type = gdi32.GetRgnBox(rgn, ctypes.byref(rect))
+        if box_type == NULLREGION:
+            return True
+        return (rect.right - rect.left) <= 0 or (rect.bottom - rect.top) <= 0
+    finally:
+        gdi32.DeleteObject(rgn)
 
 
 def cleanup_pid_cache(max_age_sec: float = _CACHE_MAX_AGE_SEC) -> int:

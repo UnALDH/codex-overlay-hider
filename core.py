@@ -1,4 +1,4 @@
-"""OverlayHider 核心状态机与隐藏/恢复引擎（支持后端注入以便单元测试）。"""
+"""OverlayHider 核心状态机与隐藏/恢复引擎（支持多目标进程、真实状态校验与后端注入）。"""
 
 from __future__ import annotations
 
@@ -7,9 +7,10 @@ import ctypes.wintypes as wt
 import os
 import threading
 import time
-from typing import Dict, List, Optional, Protocol, Sequence, Tuple
+import traceback
+from typing import Callable, Dict, Iterable, List, Optional, Protocol, Sequence, Set, Tuple, Union
 
-from config import Config
+from config import DEFAULT_TARGET_PROCESSES, Config
 from matcher import is_overlay_candidate
 from win32_api import (
     EVENT_OBJECT_CREATE,
@@ -18,6 +19,7 @@ from win32_api import (
     EVENT_OBJECT_REORDER,
     EVENT_OBJECT_SHOW,
     EVENT_SYSTEM_FOREGROUND,
+    GWL_EXSTYLE,
     IS_WINDOWS,
     LWA_ALPHA,
     OBJID_WINDOW,
@@ -29,12 +31,14 @@ from win32_api import (
     SavedState,
     WindowInfo,
     cleanup_pid_cache,
+    get_last_error,
     get_window_info,
     get_window_pid,
+    is_empty_region,
 )
 
 if IS_WINDOWS:
-    from win32_api import ENUMWINDOWSPROC, WINEVENTPROC, gdi32, user32
+    from win32_api import ENUMWINDOWSPROC, WINEVENTPROC, gdi32, set_window_long_ptr, user32
 
 
 class WindowBackend(Protocol):
@@ -44,9 +48,12 @@ class WindowBackend(Protocol):
     def enum_windows(self) -> List[WindowInfo]: ...
     def get_layered_attributes(self, hwnd: int) -> Optional[Tuple[int, int, int]]: ...
     def set_layered_alpha(self, hwnd: int, color_key: int, alpha: int, flags: int) -> bool: ...
+    def set_ex_style(self, hwnd: int, ex_style: int) -> bool: ...
     def set_empty_region(self, hwnd: int, redraw: bool = True) -> bool: ...
+    def is_empty_region(self, hwnd: int) -> Optional[bool]: ...
     def clear_region(self, hwnd: int, redraw: bool = True) -> bool: ...
     def show_window(self, hwnd: int, cmd: int) -> bool: ...
+    def last_error(self) -> int: ...
 
 
 class Win32Backend:
@@ -94,6 +101,16 @@ class Win32Backend:
             return False
         return bool(user32.SetLayeredWindowAttributes(hwnd, color_key, alpha, flags))
 
+    def set_ex_style(self, hwnd: int, ex_style: int) -> bool:
+        if not IS_WINDOWS:
+            return False
+        # SetWindowLongPtrW 在值原本为 0 时也可能返回 0，这里结合 SetLastError 判断
+        ctypes.windll.kernel32.SetLastError(0)
+        prev = set_window_long_ptr(hwnd, GWL_EXSTYLE, int(ex_style))
+        if prev == 0 and get_last_error() != 0:
+            return False
+        return True
+
     def set_empty_region(self, hwnd: int, redraw: bool = True) -> bool:
         if not IS_WINDOWS:
             return False
@@ -107,6 +124,9 @@ class Win32Backend:
         gdi32.DeleteObject(rgn)
         return False
 
+    def is_empty_region(self, hwnd: int) -> Optional[bool]:
+        return is_empty_region(hwnd)
+
     def clear_region(self, hwnd: int, redraw: bool = True) -> bool:
         if not IS_WINDOWS:
             return False
@@ -117,33 +137,60 @@ class Win32Backend:
             return False
         return bool(user32.ShowWindow(hwnd, cmd))
 
+    def last_error(self) -> int:
+        return get_last_error()
+
+
+def _normalize_targets(
+    target_process: Optional[str],
+    target_processes: Optional[Iterable[str]],
+) -> List[str]:
+    items: List[str] = []
+    if target_processes is not None:
+        for t in target_processes:
+            if isinstance(t, str) and t.strip():
+                val = t.strip().lower()
+                if val not in items:
+                    items.append(val)
+    if isinstance(target_process, str) and target_process.strip():
+        val = target_process.strip().lower()
+        if val not in items:
+            items.insert(0, val)
+    return items or list(DEFAULT_TARGET_PROCESSES)
+
 
 class OverlayHider:
-    """支持运行时开关、幂等隐藏、防 HWND 复用与延迟二次确认的核心隐藏器。"""
+    """支持多目标进程、运行时开关、真实状态校验、防 HWND 复用与延迟二次确认的核心隐藏器。"""
 
     def __init__(
         self,
-        target_process: str = "codex-computer-use.exe",
+        target_process: Optional[str] = None,
+        target_processes: Optional[Iterable[str]] = None,
         aggressive: bool = False,
         match_all_visible: bool = False,
         quiet: bool = False,
         enabled: bool = True,
+        enable_layered_fallback: bool = True,
         whitelist_classes: Optional[Sequence[str]] = None,
         denylist_classes: Optional[Sequence[str]] = None,
         reassert_interval_sec: float = 1.5,
         hotkey: str = "",
         backend: Optional[WindowBackend] = None,
+        log_sink: Optional[Callable[[str], None]] = None,
     ) -> None:
-        self.target_process = target_process.lower()
+        self.target_processes: List[str] = _normalize_targets(target_process, target_processes)
+        self._target_set: Set[str] = set(self.target_processes)
         self.aggressive = aggressive
         self.match_all_visible = match_all_visible
         self.quiet = quiet
         self.enabled = enabled
+        self.enable_layered_fallback = enable_layered_fallback
         self.whitelist_classes = list(whitelist_classes) if whitelist_classes is not None else None
         self.denylist_classes = list(denylist_classes) if denylist_classes is not None else None
         self.reassert_interval_sec = max(0.2, float(reassert_interval_sec))
         self.hotkey = hotkey
         self.backend: WindowBackend = backend or Win32Backend()
+        self._log_sink = log_sink
 
         # 使用 (hwnd, pid) 作为键，防止系统复用 HWND 时误恢复新窗口
         self.saved_states: Dict[Tuple[int, int], SavedState] = {}
@@ -154,6 +201,12 @@ class OverlayHider:
         # 延迟二次确认队列：(due_ts, hwnd)
         self._pending_rechecks: List[Tuple[float, int]] = []
         self._last_state_change_cb = None
+        self._warned_errors: Set[Tuple[int, str, int]] = set()
+
+    @property
+    def target_process(self) -> str:
+        """向后兼容属性：返回首个目标进程名。"""
+        return self.target_processes[0]
 
     @classmethod
     def from_config(
@@ -163,22 +216,33 @@ class OverlayHider:
         quiet: bool = False,
         aggressive_override: Optional[bool] = None,
         match_all_override: Optional[bool] = None,
-        target_override: Optional[str] = None,
+        target_override: Optional[Union[str, Iterable[str]]] = None,
         enabled_override: Optional[bool] = None,
         backend: Optional[WindowBackend] = None,
+        log_sink: Optional[Callable[[str], None]] = None,
     ) -> "OverlayHider":
+        targets: Optional[Iterable[str]] = cfg.target_processes
+        single: Optional[str] = None
+        if isinstance(target_override, str):
+            targets = None
+            single = target_override
+        elif target_override is not None:
+            targets = list(target_override)
         return cls(
-            target_process=target_override or cfg.target_process,
+            target_process=single,
+            target_processes=targets,
             aggressive=cfg.aggressive if aggressive_override is None else aggressive_override,
             match_all_visible=(
                 cfg.match_all_visible if match_all_override is None else match_all_override
             ),
             quiet=quiet,
             enabled=cfg.enabled_on_start if enabled_override is None else enabled_override,
+            enable_layered_fallback=cfg.enable_layered_fallback,
             whitelist_classes=cfg.whitelist_classes,
             denylist_classes=cfg.denylist_classes,
             hotkey=cfg.hotkey,
             backend=backend,
+            log_sink=log_sink,
         )
 
     def set_state_change_callback(self, cb) -> None:
@@ -192,9 +256,22 @@ class OverlayHider:
                 pass
 
     def log(self, msg: str) -> None:
+        ts = time.strftime("%H:%M:%S")
+        line = f"[{ts}] {msg}"
+        if self._log_sink is not None:
+            try:
+                self._log_sink(line)
+            except Exception:
+                pass
         if not self.quiet:
-            ts = time.strftime("%H:%M:%S")
-            print(f"[{ts}] {msg}", flush=True)
+            print(line, flush=True)
+
+    def _warn_once(self, hwnd: int, action: str, err: int) -> None:
+        key = (hwnd, action, err)
+        if key in self._warned_errors:
+            return
+        self._warned_errors.add(key)
+        self.log(f"警告：{action} 失败 HWND=0x{hwnd:X} err={err}")
 
     def status(self) -> Dict[str, object]:
         with self._lock:
@@ -205,6 +282,7 @@ class OverlayHider:
                 "aggressive": self.aggressive,
                 "match_all_visible": self.match_all_visible,
                 "target_process": self.target_process,
+                "target_processes": list(self.target_processes),
                 "hidden_count": len(self.saved_states),
                 "pid": os.getpid(),
                 "hotkey": self.hotkey,
@@ -235,7 +313,6 @@ class OverlayHider:
             prev = self.aggressive
             self.aggressive = bool(aggressive)
             if prev and not self.aggressive:
-                # 退出强力模式时，先恢复之前 SW_HIDE 的窗口显示态
                 for key, state in list(self.saved_states.items()):
                     if state.applied_hide and self._is_same_window(key[0], key[1]):
                         self.backend.show_window(state.hwnd, SW_SHOWNOACTIVATE)
@@ -268,7 +345,20 @@ class OverlayHider:
             return True
         if state.last_aggressive != self.aggressive:
             return True
-        # 周期性低频重申，防御 DComp/DWM 静默重置 Region
+
+        # 真实状态核验（修复目标进程重置 Region / alpha 后的幂等盲区）
+        if state.applied_rgn:
+            is_empty = self.backend.is_empty_region(info.hwnd)
+            if is_empty is False:
+                return True
+        if state.applied_alpha and (info.ex_style & WS_EX_LAYERED):
+            attrs = self.backend.get_layered_attributes(info.hwnd)
+            if attrs is None or attrs[1] != 0:
+                return True
+        if state.applied_hide and info.visible:
+            return True
+
+        # 周期性低频重申，防御 DComp/DWM 静默重置合成状态
         if (now - state.last_apply_ts) >= self.reassert_interval_sec:
             return True
         return False
@@ -284,54 +374,82 @@ class OverlayHider:
             is_new = state is None
 
             if state is not None and not self._needs_reapply(state, info, now, force=force):
-                # 仅更新位置记录，不重复触发 GDI/DWM 重绘
                 state.last_rect = info.rect
                 return False
 
             if state is None:
-                state = SavedState(hwnd=info.hwnd, pid=info.pid)
+                state = SavedState(hwnd=info.hwnd, pid=info.pid, orig_ex_style=info.ex_style)
                 if info.ex_style & WS_EX_LAYERED:
                     attrs = self.backend.get_layered_attributes(info.hwnd)
                     if attrs is not None:
                         state.had_alpha = True
                         state.orig_color_key, state.orig_alpha, state.orig_flags = attrs
                     else:
-                        # 多见于 UpdateLayeredWindow 驱动，避免无意义重试
                         state.layered_unsupported = True
                 self.saved_states[key] = state
+            elif force or state.last_ex_style != info.ex_style:
+                # 样式变化或强制重扫时，允许重新探测分层属性能力
+                state.layered_unsupported = False
 
+            cur_ex_style = info.ex_style
             changed = False
 
-            # 策略 1: 分层窗口 Alpha 归零（跳过不支持的属性驱动方式）
-            if (info.ex_style & WS_EX_LAYERED) and not state.layered_unsupported:
+            # 增强兼容：对 Windows.UI.Composition / WS_EX_NOREDIRECTIONBITMAP 等无 WS_EX_LAYERED 窗口
+            # 临时补充 WS_EX_LAYERED，使其可应用 LWA_ALPHA=0；恢复时按 orig_ex_style 精确还原
+            if not (cur_ex_style & WS_EX_LAYERED) and self.enable_layered_fallback:
+                target_ex = cur_ex_style | WS_EX_LAYERED
+                if self.backend.set_ex_style(info.hwnd, target_ex):
+                    state.added_layered = True
+                    cur_ex_style = target_ex
+                    changed = True
+                else:
+                    self._warn_once(info.hwnd, "SetWindowLongPtrW(+WS_EX_LAYERED)", self.backend.last_error())
+
+            # 策略 1: 分层窗口 Alpha 归零
+            if (cur_ex_style & WS_EX_LAYERED) and not state.layered_unsupported:
                 if self.backend.set_layered_alpha(info.hwnd, 0, 0, LWA_ALPHA):
                     state.applied_alpha = True
                     changed = True
                 else:
+                    err = self.backend.last_error()
                     state.layered_unsupported = True
+                    self._warn_once(info.hwnd, "SetLayeredWindowAttributes(alpha=0)", err)
 
-            # 策略 2: 置空裁剪区域 (0x0)；初次重绘清残影，后续重申可减少闪烁
-            if self.backend.set_empty_region(info.hwnd, redraw=is_new or force):
+            # 策略 2: 置空裁剪区域 (0x0)；重申也传 redraw=True 确保合成器立即刷新裁剪
+            if self.backend.set_empty_region(info.hwnd, redraw=True):
                 state.applied_rgn = True
                 changed = True
+            else:
+                self._warn_once(info.hwnd, "SetWindowRgn(0x0)", self.backend.last_error())
 
             # 策略 3（可选强力模式）: 调用 SW_HIDE
             if self.aggressive and info.visible:
-                self.backend.show_window(info.hwnd, SW_HIDE)
-                state.applied_hide = True
-                changed = True
+                if self.backend.show_window(info.hwnd, SW_HIDE):
+                    state.applied_hide = True
+                    changed = True
+                else:
+                    self._warn_once(info.hwnd, "ShowWindow(SW_HIDE)", self.backend.last_error())
 
             state.last_rect = info.rect
-            state.last_ex_style = info.ex_style
+            state.last_ex_style = cur_ex_style
             state.last_visible = False if state.applied_hide else info.visible
             state.last_aggressive = self.aggressive
             state.last_apply_ts = now
 
             if is_new and changed:
-                note = " [ULW跳过alpha]" if state.layered_unsupported else ""
+                tags: List[str] = []
+                if state.added_layered:
+                    tags.append("+LAYERED")
+                if state.layered_unsupported:
+                    tags.append("跳过alpha")
+                if state.applied_rgn:
+                    tags.append("RGN=0")
+                if state.applied_hide:
+                    tags.append("SW_HIDE")
+                tag_str = f" [{','.join(tags)}]" if tags else ""
                 self.log(
-                    f"已隐藏 HWND=0x{info.hwnd:X} PID={info.pid} CLS='{info.class_name}' "
-                    f"EX=0x{info.ex_style:X} SIZE={info.width}x{info.height}{note}"
+                    f"已隐藏 PROC='{info.process_name}' HWND=0x{info.hwnd:X} PID={info.pid} "
+                    f"CLS='{info.class_name}' EX=0x{info.ex_style:X} SIZE={info.width}x{info.height}{tag_str}"
                 )
             return changed
 
@@ -358,6 +476,10 @@ class OverlayHider:
                 info = self.backend.get_window_info(hwnd)
                 if info and (info.ex_style & WS_EX_LAYERED):
                     self.backend.set_layered_alpha(hwnd, 0, 255, LWA_ALPHA)
+
+            # 如果隐藏时临时添加了 WS_EX_LAYERED，精确还原原始 ex_style
+            if state.added_layered:
+                self.backend.set_ex_style(hwnd, state.orig_ex_style)
 
             if state.applied_hide:
                 self.backend.show_window(hwnd, SW_SHOWNOACTIVATE)
@@ -386,7 +508,7 @@ class OverlayHider:
     def _is_candidate(self, info: WindowInfo) -> bool:
         return is_overlay_candidate(
             info,
-            self.target_process,
+            self.target_processes,
             match_all_visible=self.match_all_visible,
             whitelist_classes=self.whitelist_classes,
             denylist_classes=self.denylist_classes,
@@ -400,8 +522,7 @@ class OverlayHider:
             return
         if self._is_candidate(info):
             self.hide_window(info, force=force)
-        elif schedule_recheck and info.process_name == self.target_process:
-            # 覆盖窗口先创建、后修改 ex_style 的时序窗口
+        elif schedule_recheck and info.process_name in self._target_set:
             now = time.monotonic()
             with self._lock:
                 self._pending_rechecks.append((now + 0.035, hwnd))
@@ -427,7 +548,6 @@ class OverlayHider:
             self.handle_hwnd(hwnd, schedule_recheck=False, force=True)
 
     def on_display_change(self) -> None:
-        """多显示器变化或 DPI 变更后强制重扫并重新确认。"""
         with self._lock:
             self.cleanup_dead_windows()
             if self.enabled:
@@ -437,7 +557,7 @@ class OverlayHider:
     def enum_windows(self, only_target: bool = True) -> List[WindowInfo]:
         wins = self.backend.enum_windows()
         if only_target:
-            return [w for w in wins if w.process_name == self.target_process]
+            return [w for w in wins if w.process_name in self._target_set]
         return wins
 
     def scan_once(self, force: bool = False) -> int:
@@ -464,24 +584,27 @@ class OverlayHider:
             dw_event_thread: int,
             dwms_event_time: int,
         ) -> None:
-            if not hwnd or id_object != OBJID_WINDOW:
-                return
-            if event == EVENT_OBJECT_DESTROY:
-                with self._lock:
-                    stale = [k for k in self.saved_states if k[0] == int(hwnd)]
-                    for k in stale:
-                        self.saved_states.pop(k, None)
-                return
-            if not self.enabled:
-                return
-            if event in (EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW):
-                self.handle_hwnd(int(hwnd), schedule_recheck=True, force=True)
-            elif event in (
-                EVENT_OBJECT_REORDER,
-                EVENT_OBJECT_LOCATIONCHANGE,
-                EVENT_SYSTEM_FOREGROUND,
-            ):
-                self.handle_hwnd(int(hwnd), schedule_recheck=False, force=False)
+            try:
+                if not hwnd or id_object != OBJID_WINDOW:
+                    return
+                if event == EVENT_OBJECT_DESTROY:
+                    with self._lock:
+                        stale = [k for k in self.saved_states if k[0] == int(hwnd)]
+                        for k in stale:
+                            self.saved_states.pop(k, None)
+                    return
+                if not self.enabled:
+                    return
+                if event in (EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW):
+                    self.handle_hwnd(int(hwnd), schedule_recheck=True, force=True)
+                elif event in (
+                    EVENT_OBJECT_REORDER,
+                    EVENT_OBJECT_LOCATIONCHANGE,
+                    EVENT_SYSTEM_FOREGROUND,
+                ):
+                    self.handle_hwnd(int(hwnd), schedule_recheck=False, force=False)
+            except Exception as exc:
+                self.log(f"WinEventHook 回调异常: {exc}\n{traceback.format_exc()}")
 
         self._callback_ref = on_event
         flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS

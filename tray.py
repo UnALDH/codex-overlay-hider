@@ -287,25 +287,29 @@ class TrayController:
             self._on_quit()
 
     def _wndproc(self, hwnd: int, msg: int, wparam: int, lparam: int) -> int:
-        if msg == WM_TRAYICON:
-            evt = lparam & 0xFFFF
-            if evt == WM_LBUTTONUP:
+        try:
+            if msg == WM_TRAYICON:
+                evt = (lparam or 0) & 0xFFFF
+                if evt == WM_LBUTTONUP:
+                    self._on_toggle()
+                    return 0
+                if evt == WM_RBUTTONUP:
+                    self._show_context_menu()
+                    return 0
+            elif msg == WM_HOTKEY and wparam == HOTKEY_ID_TOGGLE:
                 self._on_toggle()
                 return 0
-            if evt == WM_RBUTTONUP:
-                self._show_context_menu()
+            elif msg in (WM_DISPLAYCHANGE, WM_DPICHANGED):
+                self._on_display_change()
                 return 0
-        elif msg == WM_HOTKEY and wparam == HOTKEY_ID_TOGGLE:
-            self._on_toggle()
-            return 0
-        elif msg in (WM_DISPLAYCHANGE, WM_DPICHANGED):
-            self._on_display_change()
-            return 0
-        elif self._taskbar_created_msg and msg == self._taskbar_created_msg:
-            if self.active:
-                self._add_tray_icon()
-            return 0
-        elif msg == WM_DESTROY:
+            elif self._taskbar_created_msg and msg == self._taskbar_created_msg:
+                if self.active:
+                    self._add_tray_icon()
+                return 0
+            elif msg == WM_DESTROY:
+                return 0
+        except Exception as exc:
+            self._log(f"警告：托盘窗口回调异常: {exc}")
             return 0
         return int(user32.DefWindowProcW(hwnd, msg, wparam, lparam))
 

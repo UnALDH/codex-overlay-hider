@@ -1,20 +1,26 @@
 @echo off
-chcp 65001 >nul
 cd /d "%~dp0"
 
 set "PYW_EXE="
 for /f "delims=" %%I in ('where pythonw 2^>nul') do if not defined PYW_EXE set "PYW_EXE=%%I"
 if not defined PYW_EXE if exist "D:\Python\pythonw.exe" set "PYW_EXE=D:\Python\pythonw.exe"
-if not defined PYW_EXE (
-    where pyw >nul 2>nul && set "PYW_EXE=pyw -3"
-)
-if not defined PYW_EXE (
-    echo 未找到 pythonw.exe，请将 Python 加入系统 PATH 或使用 start_debug.bat。
-    pause
-    exit /b 1
+
+if defined PYW_EXE (
+    start "" "%PYW_EXE%" "%~dp0hider.py" --quiet
+    goto :started
 )
 
-start "" %PYW_EXE% "%~dp0hider.py" --quiet
-echo 已在后台启动 codex-overlay-hider（无黑框，已启用托盘开关）。
-echo 可通过系统托盘图标切换开关，或运行 stop.bat 优雅停止。
+where pyw >nul 2>nul
+if not errorlevel 1 (
+    start "" pyw -3 "%~dp0hider.py" --quiet
+    goto :started
+)
+
+echo pythonw.exe not found. Please add Python to PATH or use start_debug.bat.
+pause
+exit /b 1
+
+:started
+echo codex-overlay-hider started in background (no console, tray enabled).
+echo Use the system tray icon to toggle, or run stop.bat to exit gracefully.
 timeout /t 2 >nul
