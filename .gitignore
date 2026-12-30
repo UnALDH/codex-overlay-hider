@@ -1,5 +1,15 @@
+# Python
 __pycache__/
 *.py[cod]
 *.log
+
+# OS
 .DS_Store
 Thumbs.db
+
+# macOS / Swift
+macos/.build/
+*.xcodeproj/
+*.xcworkspace/
+macos/Package.resolved
+DerivedData/

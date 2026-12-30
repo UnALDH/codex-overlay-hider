@@ -5,10 +5,17 @@
 在运行时将属于 codex-computer-use.exe 的覆盖层窗口隐藏起来。
 
 使用示例:
+    python hider.py                 # 启动守护进程（含系统托盘开关与默认热键）
+    python hider.py --no-tray       # 启动守护进程（无托盘模式）
+    python hider.py --on            # 通知运行中实例开启隐藏
+    python hider.py --off           # 通知运行中实例暂停隐藏并恢复窗口
+    python hider.py --toggle        # 通知运行中实例切换隐藏状态
+    python hider.py --status        # 查询运行中实例状态
+    python hider.py --quit          # 优雅停止运行中实例并恢复窗口
     python hider.py --list          # 查看当前检测到的 codex-computer-use 窗口
-    python hider.py                 # 启动实时监控（默认模式: rgn+alpha）
+    python hider.py --once          # 单次扫描隐藏后退出
     python hider.py --aggressive    # 强力模式（额外调用 ShowWindow(SW_HIDE)）
-    python hider.py --restore       # 恢复当前被隐藏的窗口
+    python hider.py --restore       # 强制恢复当前目标进程被隐藏的窗口
 """
 
 from __future__ import annotations
@@ -16,534 +23,268 @@ from __future__ import annotations
 import argparse
 import ctypes
 import ctypes.wintypes as wt
-import os
+import json
+import queue
 import signal
 import sys
+import threading
 import time
-from dataclasses import dataclass
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Optional, Tuple
 
-# ---------------------------------------------------------------------------
-# Win32 常量
-# ---------------------------------------------------------------------------
-PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+from config import DEFAULT_PROCESS_NAME, load_config
+from core import OverlayHider
+from ipc import PipeServer, close_mutex, ensure_single_instance, send_command
+from matcher import is_overlay_candidate
+from tray import TrayController
+from win32_api import (
+    IS_WINDOWS,
+    LWA_ALPHA,
+    PM_REMOVE,
+    SW_SHOWNOACTIVATE,
+    WM_QUIT,
+    WS_EX_LAYERED,
+    init_dpi_awareness,
+)
 
-GWL_EXSTYLE = -20
-WS_EX_TOPMOST = 0x00000008
-WS_EX_TRANSPARENT = 0x00000020
-WS_EX_TOOLWINDOW = 0x00000080
-WS_EX_LAYERED = 0x00080000
-WS_EX_NOACTIVATE = 0x08000000
+if IS_WINDOWS:
+    from win32_api import user32
 
-LWA_ALPHA = 0x00000002
-SW_HIDE = 0
-SW_SHOWNOACTIVATE = 4
-
-EVENT_SYSTEM_FOREGROUND = 0x0003
-EVENT_OBJECT_CREATE = 0x8000
-EVENT_OBJECT_DESTROY = 0x8001
-EVENT_OBJECT_SHOW = 0x8002
-EVENT_OBJECT_HIDE = 0x8003
-EVENT_OBJECT_REORDER = 0x8004
-EVENT_OBJECT_LOCATIONCHANGE = 0x800B
-WINEVENT_OUTOFCONTEXT = 0x0000
-WINEVENT_SKIPOWNPROCESS = 0x0002
-
-OBJID_WINDOW = 0
-WM_QUIT = 0x0012
-PM_REMOVE = 0x0001
-
-DEFAULT_PROCESS_NAME = "codex-computer-use.exe"
 KNOWN_CURSOR_CLASS = "CodexComputerUseCursorOverlay"
 
-# ---------------------------------------------------------------------------
-# Win32 API 绑定
-# ---------------------------------------------------------------------------
-user32 = ctypes.windll.user32
-kernel32 = ctypes.windll.kernel32
-gdi32 = ctypes.windll.gdi32
 
-WINEVENTPROC = ctypes.WINFUNCTYPE(
-    None,
-    wt.HANDLE,
-    wt.DWORD,
-    wt.HWND,
-    wt.LONG,
-    wt.LONG,
-    wt.DWORD,
-    wt.DWORD,
-)
-ENUMWINDOWSPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+def _dispatch_ipc_client(command: str, quiet: bool) -> int:
+    resp = send_command(command, timeout_ms=3000)
+    if resp is None:
+        if command == "status":
+            if not quiet:
+                print(json.dumps({"ok": True, "running": False}, ensure_ascii=False))
+            return 1
+        if not quiet:
+            print("codex-overlay-hider 当前未运行。")
+        return 1
 
-user32.EnumWindows.argtypes = [ENUMWINDOWSPROC, wt.LPARAM]
-user32.EnumWindows.restype = wt.BOOL
-
-user32.IsWindow.argtypes = [wt.HWND]
-user32.IsWindow.restype = wt.BOOL
-
-user32.IsWindowVisible.argtypes = [wt.HWND]
-user32.IsWindowVisible.restype = wt.BOOL
-
-user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
-user32.GetWindowThreadProcessId.restype = wt.DWORD
-
-user32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
-user32.GetClassNameW.restype = ctypes.c_int
-
-user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
-user32.GetWindowTextW.restype = ctypes.c_int
-
-user32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
-user32.GetWindowRect.restype = wt.BOOL
-
-if ctypes.sizeof(ctypes.c_void_p) == 8:
-    user32.GetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int]
-    user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
-    get_window_long_ptr = user32.GetWindowLongPtrW
-else:
-    user32.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
-    user32.GetWindowLongW.restype = ctypes.c_long
-    get_window_long_ptr = user32.GetWindowLongW
-
-user32.SetLayeredWindowAttributes.argtypes = [wt.HWND, wt.COLORREF, wt.BYTE, wt.DWORD]
-user32.SetLayeredWindowAttributes.restype = wt.BOOL
-
-user32.GetLayeredWindowAttributes.argtypes = [
-    wt.HWND,
-    ctypes.POINTER(wt.COLORREF),
-    ctypes.POINTER(wt.BYTE),
-    ctypes.POINTER(wt.DWORD),
-]
-user32.GetLayeredWindowAttributes.restype = wt.BOOL
-
-user32.SetWindowRgn.argtypes = [wt.HWND, wt.HRGN, wt.BOOL]
-user32.SetWindowRgn.restype = ctypes.c_int
-
-user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
-user32.ShowWindow.restype = wt.BOOL
-
-user32.SetWinEventHook.argtypes = [
-    wt.DWORD,
-    wt.DWORD,
-    wt.HMODULE,
-    WINEVENTPROC,
-    wt.DWORD,
-    wt.DWORD,
-    wt.DWORD,
-]
-user32.SetWinEventHook.restype = wt.HANDLE
-
-user32.UnhookWinEvent.argtypes = [wt.HANDLE]
-user32.UnhookWinEvent.restype = wt.BOOL
-
-user32.PeekMessageW.argtypes = [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT, wt.UINT]
-user32.PeekMessageW.restype = wt.BOOL
-
-user32.TranslateMessage.argtypes = [ctypes.POINTER(wt.MSG)]
-user32.TranslateMessage.restype = wt.BOOL
-
-user32.DispatchMessageW.argtypes = [ctypes.POINTER(wt.MSG)]
-user32.DispatchMessageW.restype = ctypes.c_ssize_t
-
-gdi32.CreateRectRgn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
-gdi32.CreateRectRgn.restype = wt.HRGN
-
-gdi32.DeleteObject.argtypes = [wt.HGDIOBJ]
-gdi32.DeleteObject.restype = wt.BOOL
-
-kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
-kernel32.OpenProcess.restype = wt.HANDLE
-
-kernel32.QueryFullProcessImageNameW.argtypes = [
-    wt.HANDLE,
-    wt.DWORD,
-    wt.LPWSTR,
-    ctypes.POINTER(wt.DWORD),
-]
-kernel32.QueryFullProcessImageNameW.restype = wt.BOOL
-
-kernel32.CloseHandle.argtypes = [wt.HANDLE]
-kernel32.CloseHandle.restype = wt.BOOL
-
-kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wt.BOOL, wt.LPCWSTR]
-kernel32.CreateMutexW.restype = wt.HANDLE
-
-kernel32.GetLastError.argtypes = []
-kernel32.GetLastError.restype = wt.DWORD
-
-ERROR_ALREADY_EXISTS = 183
-
-
-# ---------------------------------------------------------------------------
-# 数据结构与辅助函数
-# ---------------------------------------------------------------------------
-@dataclass
-class WindowInfo:
-    hwnd: int
-    pid: int
-    process_name: str
-    class_name: str
-    title: str
-    visible: bool
-    ex_style: int
-    rect: Tuple[int, int, int, int]
-
-    @property
-    def width(self) -> int:
-        return self.rect[2] - self.rect[0]
-
-    @property
-    def height(self) -> int:
-        return self.rect[3] - self.rect[1]
-
-
-@dataclass
-class SavedState:
-    hwnd: int
-    had_alpha: bool = False
-    orig_alpha: int = 255
-    orig_flags: int = 0
-    orig_color_key: int = 0
-    applied_rgn: bool = False
-    applied_hide: bool = False
-
-
-_pid_name_cache: Dict[int, Tuple[float, str]] = {}
-_CACHE_TTL_SEC = 5.0
-
-
-def get_process_name(pid: int) -> str:
-    now = time.monotonic()
-    cached = _pid_name_cache.get(pid)
-    if cached and (now - cached[0]) < _CACHE_TTL_SEC:
-        return cached[1]
-
-    name = ""
-    h_proc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-    if h_proc:
-        try:
-            buf_len = wt.DWORD(1024)
-            buf = ctypes.create_unicode_buffer(buf_len.value)
-            if kernel32.QueryFullProcessImageNameW(h_proc, 0, buf, ctypes.byref(buf_len)):
-                name = os.path.basename(buf.value).lower()
-        finally:
-            kernel32.CloseHandle(h_proc)
-
-    _pid_name_cache[pid] = (now, name)
-    return name
-
-
-def get_window_info(hwnd: int) -> Optional[WindowInfo]:
-    if not hwnd or not user32.IsWindow(hwnd):
-        return None
-    pid_dw = wt.DWORD(0)
-    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_dw))
-    pid = pid_dw.value
-    if not pid:
-        return None
-
-    proc_name = get_process_name(pid)
-    cls_buf = ctypes.create_unicode_buffer(256)
-    user32.GetClassNameW(hwnd, cls_buf, 256)
-    txt_buf = ctypes.create_unicode_buffer(256)
-    user32.GetWindowTextW(hwnd, txt_buf, 256)
-    rect = wt.RECT()
-    user32.GetWindowRect(hwnd, ctypes.byref(rect))
-    visible = bool(user32.IsWindowVisible(hwnd))
-    ex_style = int(get_window_long_ptr(hwnd, GWL_EXSTYLE))
-
-    return WindowInfo(
-        hwnd=int(hwnd),
-        pid=pid,
-        process_name=proc_name,
-        class_name=cls_buf.value,
-        title=txt_buf.value,
-        visible=visible,
-        ex_style=ex_style,
-        rect=(rect.left, rect.top, rect.right, rect.bottom),
-    )
-
-
-def is_overlay_candidate(info: WindowInfo, target_process: str, match_all_visible: bool = False) -> bool:
-    if info.process_name != target_process.lower():
-        return False
-
-    # 1. 已知虚拟鼠标覆盖层类名
-    if info.class_name == KNOWN_CURSOR_CLASS:
-        return True
-
-    if not info.visible:
-        return False
-
-    if match_all_visible:
-        return True
-
-    # 2. 覆盖层窗口典型扩展样式特征（蓝框 / 状态胶囊 / 透明鼠标穿透层）
-    overlay_style_mask = (
-        WS_EX_TOPMOST
-        | WS_EX_LAYERED
-        | WS_EX_TRANSPARENT
-        | WS_EX_TOOLWINDOW
-        | WS_EX_NOACTIVATE
-    )
-    if (info.ex_style & overlay_style_mask) and info.width > 0 and info.height > 0:
-        return True
-
-    return False
-
-
-# ---------------------------------------------------------------------------
-# 核心隐藏器
-# ---------------------------------------------------------------------------
-class OverlayHider:
-    def __init__(
-        self,
-        target_process: str = DEFAULT_PROCESS_NAME,
-        aggressive: bool = False,
-        match_all_visible: bool = False,
-        quiet: bool = False,
-    ) -> None:
-        self.target_process = target_process.lower()
-        self.aggressive = aggressive
-        self.match_all_visible = match_all_visible
-        self.quiet = quiet
-        self.saved_states: Dict[int, SavedState] = {}
-        self.running = True
-        self._hook_handles: List[int] = []
-        self._callback_ref: Optional[WINEVENTPROC] = None
-
-    def log(self, msg: str) -> None:
-        if not self.quiet:
-            ts = time.strftime("%H:%M:%S")
-            print(f"[{ts}] {msg}", flush=True)
-
-    def hide_window(self, info: WindowInfo) -> bool:
-        hwnd = info.hwnd
-        state = self.saved_states.get(hwnd)
-        is_new = state is None
-        if state is None:
-            state = SavedState(hwnd=hwnd)
-            # 记录原本的分层透明度
-            if info.ex_style & WS_EX_LAYERED:
-                ck = wt.COLORREF(0)
-                alpha = wt.BYTE(255)
-                flags = wt.DWORD(0)
-                if user32.GetLayeredWindowAttributes(
-                    hwnd, ctypes.byref(ck), ctypes.byref(alpha), ctypes.byref(flags)
-                ):
-                    state.had_alpha = True
-                    state.orig_color_key = int(ck.value)
-                    state.orig_alpha = int(alpha.value)
-                    state.orig_flags = int(flags.value)
-            self.saved_states[hwnd] = state
-
-        changed = False
-
-        # 策略 1: 如果是分层窗口，将 Alpha 置为 0（不破坏 IsWindowVisible 状态）
-        if info.ex_style & WS_EX_LAYERED:
-            if user32.SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA):
-                changed = True
-
-        # 策略 2: 将窗口裁剪区域设为空 (0x0)，对 DirectComposition / 边框同样生效
-        rgn = gdi32.CreateRectRgn(0, 0, 0, 0)
-        if rgn:
-            res = user32.SetWindowRgn(hwnd, rgn, True)
-            if res != 0:
-                # 成功后 rgn 所有权归系统，不要 DeleteObject
-                state.applied_rgn = True
-                changed = True
-            else:
-                gdi32.DeleteObject(rgn)
-
-        # 策略 3（可选强力模式）: 直接隐藏窗口
-        if self.aggressive and info.visible:
-            user32.ShowWindow(hwnd, SW_HIDE)
-            state.applied_hide = True
-            changed = True
-
-        if is_new and changed:
-            self.log(
-                f"已隐藏 HWND=0x{hwnd:X} PID={info.pid} CLS='{info.class_name}' "
-                f"EX=0x{info.ex_style:X} SIZE={info.width}x{info.height}"
-            )
-        return changed
-
-    def restore_window(self, hwnd: int) -> None:
-        state = self.saved_states.pop(hwnd, None)
-        if not state or not user32.IsWindow(hwnd):
-            return
-
-        if state.applied_rgn:
-            user32.SetWindowRgn(hwnd, None, True)
-
-        if state.had_alpha:
-            user32.SetLayeredWindowAttributes(
-                hwnd, state.orig_color_key, state.orig_alpha, state.orig_flags or LWA_ALPHA
-            )
+    if not quiet:
+        if command == "status":
+            print(json.dumps(resp, ensure_ascii=False, indent=2))
         else:
-            info = get_window_info(hwnd)
-            if info and (info.ex_style & WS_EX_LAYERED):
-                user32.SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)
-
-        if state.applied_hide:
-            user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
-
-        self.log(f"已恢复 HWND=0x{hwnd:X}")
-
-    def restore_all(self) -> None:
-        for hwnd in list(self.saved_states.keys()):
-            self.restore_window(hwnd)
-
-    def cleanup_dead_windows(self) -> None:
-        dead = [hwnd for hwnd in self.saved_states if not user32.IsWindow(hwnd)]
-        for hwnd in dead:
-            self.saved_states.pop(hwnd, None)
-
-    def handle_hwnd(self, hwnd: int) -> None:
-        info = get_window_info(hwnd)
-        if not info:
-            return
-        if is_overlay_candidate(info, self.target_process, self.match_all_visible):
-            self.hide_window(info)
-
-    def enum_windows(self, only_target: bool = True) -> List[WindowInfo]:
-        results: List[WindowInfo] = []
-
-        @ENUMWINDOWSPROC
-        def cb(hwnd: int, lparam: int) -> bool:
-            info = get_window_info(hwnd)
-            if info and (not only_target or info.process_name == self.target_process):
-                results.append(info)
-            return True
-
-        user32.EnumWindows(cb, 0)
-        return results
-
-    def scan_once(self) -> int:
-        hidden_count = 0
-        for info in self.enum_windows(only_target=True):
-            if is_overlay_candidate(info, self.target_process, self.match_all_visible):
-                if self.hide_window(info):
-                    hidden_count += 1
-        return hidden_count
-
-    def _install_hooks(self) -> None:
-        @WINEVENTPROC
-        def on_event(
-            h_hook: int,
-            event: int,
-            hwnd: int,
-            id_object: int,
-            id_child: int,
-            dw_event_thread: int,
-            dwms_event_time: int,
-        ) -> None:
-            if not hwnd or id_object != OBJID_WINDOW:
-                return
-            if event in (
-                EVENT_OBJECT_CREATE,
-                EVENT_OBJECT_SHOW,
-                EVENT_OBJECT_REORDER,
-                EVENT_OBJECT_LOCATIONCHANGE,
-                EVENT_SYSTEM_FOREGROUND,
-            ):
-                self.handle_hwnd(hwnd)
-
-        self._callback_ref = on_event
-        flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS
-
-        ranges = [
-            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
-            (EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW),
-            (EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER),
-            (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
-        ]
-        for start, end in ranges:
-            h = user32.SetWinEventHook(start, end, None, self._callback_ref, 0, 0, flags)
-            if h:
-                self._hook_handles.append(h)
-
-    def _uninstall_hooks(self) -> None:
-        for h in self._hook_handles:
-            user32.UnhookWinEvent(h)
-        self._hook_handles.clear()
-        self._callback_ref = None
-
-    def run(self, scan_interval_ms: int = 120) -> None:
-        self.log(
-            f"开始监听 '{self.target_process}' "
-            f"(模式: {'强力 rgn+alpha+hide' if self.aggressive else '无痕 rgn+alpha'}, "
-            f"兜底扫描: {scan_interval_ms}ms)"
-        )
-        self._install_hooks()
-        self.scan_once()
-
-        msg = wt.MSG()
-        last_scan = time.monotonic()
-        last_cleanup = time.monotonic()
-        interval_sec = max(0.02, scan_interval_ms / 1000.0)
-
-        try:
-            while self.running:
-                while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, PM_REMOVE):
-                    if msg.message == WM_QUIT:
-                        self.running = False
-                        break
-                    user32.TranslateMessage(ctypes.byref(msg))
-                    user32.DispatchMessageW(ctypes.byref(msg))
-
-                now = time.monotonic()
-                if now - last_scan >= interval_sec:
-                    self.scan_once()
-                    last_scan = now
-
-                if now - last_cleanup >= 2.0:
-                    self.cleanup_dead_windows()
-                    last_cleanup = now
-
-                time.sleep(0.015)
-        except KeyboardInterrupt:
-            pass
-        finally:
-            self._uninstall_hooks()
-            self.restore_all()
-            self.log("已停止监听并恢复所有已记录窗口。")
+            enabled = resp.get("enabled")
+            if command == "quit":
+                print("已发送退出指令，守护进程将恢复窗口并退出。")
+            elif isinstance(enabled, bool):
+                state_txt = "隐藏中" if enabled else "已暂停（已恢复显示）"
+                print(f"当前状态: {state_txt} (已隐藏 {resp.get('hidden_count', 0)} 个窗口)")
+            else:
+                print(json.dumps(resp, ensure_ascii=False))
+    return 0 if resp.get("ok", False) else 1
 
 
-def ensure_single_instance(mutex_name: str = "Local\\CodexOverlayHiderSingleton") -> Optional[int]:
-    handle = kernel32.CreateMutexW(None, False, mutex_name)
-    if handle and kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
-        kernel32.CloseHandle(handle)
-        return None
-    return handle
-
-
-def cmd_list(target_process: str, match_all_visible: bool) -> int:
-    hider = OverlayHider(target_process=target_process, match_all_visible=match_all_visible)
+def cmd_list(
+    target_process: str,
+    match_all_visible: bool,
+    whitelist_classes=None,
+    denylist_classes=None,
+) -> int:
+    hider = OverlayHider(
+        target_process=target_process,
+        match_all_visible=match_all_visible,
+        whitelist_classes=whitelist_classes,
+        denylist_classes=denylist_classes,
+    )
     wins = hider.enum_windows(only_target=True)
     if not wins:
         print(f"未找到进程 '{target_process}' 的顶层窗口（它当前可能未运行）。")
         return 0
     print(f"找到 {len(wins)} 个属于 '{target_process}' 的顶层窗口:")
     for w in wins:
-        hit = is_overlay_candidate(w, target_process, match_all_visible)
+        hit = is_overlay_candidate(
+            w,
+            target_process,
+            match_all_visible=match_all_visible,
+            whitelist_classes=whitelist_classes,
+            denylist_classes=denylist_classes,
+        )
         tag = "[匹配]" if hit else "[忽略]"
         print(
             f"  {tag} HWND=0x{w.hwnd:X} PID={w.pid} VIS={w.visible} "
-            f"EX=0x{w.ex_style:X} SIZE={w.width}x{w.height} RECT={w.rect} "
+            f"EX=0x{w.ex_style:X} ST=0x{w.style:X} SIZE={w.width}x{w.height} RECT={w.rect} "
             f"CLS='{w.class_name}' TXT='{w.title}'"
         )
     return 0
 
 
-def main() -> int:
+def cmd_restore(
+    target_process: str,
+    match_all_visible: bool,
+    aggressive: bool,
+    quiet: bool,
+    whitelist_classes=None,
+    denylist_classes=None,
+) -> int:
+    # 若守护进程正在运行，优先让其按原始状态精确暂停恢复
+    resp = send_command("off", timeout_ms=1500)
+    if resp is not None and resp.get("ok"):
+        if not quiet:
+            print("已通过运行中实例恢复所有已记录窗口（隐藏已暂停）。")
+        return 0
+
+    hider = OverlayHider(
+        target_process=target_process,
+        match_all_visible=match_all_visible,
+        quiet=quiet,
+        whitelist_classes=whitelist_classes,
+        denylist_classes=denylist_classes,
+    )
+    for info in hider.enum_windows(only_target=True):
+        if info.class_name in (hider.whitelist_classes or [KNOWN_CURSOR_CLASS]) or info.visible:
+            hider.backend.clear_region(info.hwnd, redraw=True)
+            if info.ex_style & WS_EX_LAYERED:
+                hider.backend.set_layered_alpha(info.hwnd, 0, 255, LWA_ALPHA)
+            if aggressive:
+                hider.backend.show_window(info.hwnd, SW_SHOWNOACTIVATE)
+            hider.log(f"已尝试恢复 HWND=0x{info.hwnd:X} CLS='{info.class_name}'")
+    return 0
+
+
+def _handle_daemon_command(hider: OverlayHider, req: Dict[str, Any]) -> Dict[str, Any]:
+    cmd = str(req.get("cmd", "")).strip().lower()
+    if cmd == "on":
+        return hider.set_enabled(True)
+    if cmd == "off":
+        return hider.set_enabled(False)
+    if cmd == "toggle":
+        return hider.toggle_enabled()
+    if cmd == "status":
+        return hider.status()
+    if cmd == "aggressive":
+        val = req.get("value")
+        if isinstance(val, bool):
+            return hider.set_aggressive(val)
+        return hider.set_aggressive(not hider.aggressive)
+    if cmd == "quit":
+        st = hider.status()
+        hider.running = False
+        st["quitting"] = True
+        return st
+    return {"ok": False, "error": f"unknown_command: {cmd}"}
+
+
+def run_daemon(hider: OverlayHider, scan_interval_ms: int, enable_tray: bool) -> int:
+    # 将 IPC 命令投递至主消息线程执行，保证 Win32 Hook 与托盘操作线程安全
+    cmd_queue: "queue.Queue[Tuple[Dict[str, Any], threading.Event, Dict[str, Any]]]" = queue.Queue()
+
+    def ipc_handler(req: Dict[str, Any]) -> Dict[str, Any]:
+        # status 可直接快速读取，避免主线程短暂繁忙时阻塞
+        if str(req.get("cmd", "")).strip().lower() == "status":
+            return hider.status()
+        done = threading.Event()
+        holder: Dict[str, Any] = {}
+        cmd_queue.put((req, done, holder))
+        if not done.wait(timeout=3.0):
+            return {"ok": False, "error": "timeout"}
+        return holder.get("resp", {"ok": False, "error": "no_response"})
+
+    ipc_server = PipeServer(ipc_handler)
+    ipc_server.start()
+
+    tray: Optional[TrayController] = None
+    if enable_tray:
+        tray = TrayController(
+            get_status=hider.status,
+            on_toggle=lambda: hider.toggle_enabled(),
+            on_toggle_aggressive=lambda: hider.set_aggressive(not hider.aggressive),
+            on_quit=lambda: setattr(hider, "running", False),
+            on_display_change=hider.on_display_change,
+            log=hider.log,
+            hotkey=hider.hotkey,
+        )
+        if not tray.start():
+            tray = None
+
+    def sync_tray() -> None:
+        if tray is not None:
+            tray.update()
+
+    hider.set_state_change_callback(sync_tray)
+
+    mode_desc = "强力 rgn+alpha+hide" if hider.aggressive else "无痕 rgn+alpha"
+    tray_desc = "托盘已启用" if tray is not None else "无托盘模式"
+    hider.log(
+        f"开始监听 '{hider.target_process}' "
+        f"(模式: {mode_desc}, 兜底扫描: {scan_interval_ms}ms, {tray_desc})"
+    )
+    hider.install_hooks()
+    if hider.enabled:
+        hider.scan_once(force=True)
+    sync_tray()
+
+    msg = wt.MSG() if IS_WINDOWS else None
+    last_scan = time.monotonic()
+    last_cleanup = time.monotonic()
+    last_hidden_count = -1
+    interval_sec = max(0.02, scan_interval_ms / 1000.0)
+
+    try:
+        while hider.running:
+            if IS_WINDOWS:
+                while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, PM_REMOVE):
+                    if msg.message == WM_QUIT:
+                        hider.running = False
+                        break
+                    user32.TranslateMessage(ctypes.byref(msg))
+                    user32.DispatchMessageW(ctypes.byref(msg))
+
+            # 消费来自命名管道的 IPC 控制命令
+            while True:
+                try:
+                    req, done, holder = cmd_queue.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    holder["resp"] = _handle_daemon_command(hider, req)
+                except Exception as exc:
+                    holder["resp"] = {"ok": False, "error": str(exc)}
+                finally:
+                    done.set()
+
+            if not hider.running:
+                break
+
+            hider.process_rechecks()
+
+            now = time.monotonic()
+            if hider.enabled and (now - last_scan >= interval_sec):
+                hider.scan_once(force=False)
+                last_scan = now
+
+            if now - last_cleanup >= 2.0:
+                hider.cleanup_dead_windows()
+                last_cleanup = now
+                cur_count = len(hider.saved_states)
+                if cur_count != last_hidden_count:
+                    last_hidden_count = cur_count
+                    sync_tray()
+
+            time.sleep(0.015)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        ipc_server.stop()
+        hider.uninstall_hooks()
+        hider.restore_all()
+        if tray is not None:
+            tray.stop()
+        hider.log("已停止监听并恢复所有已记录窗口。")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="零侵入隐藏 Codex Computer Use 的蓝色边框与虚拟鼠标覆盖层"
     )
     parser.add_argument(
         "--process",
-        default=DEFAULT_PROCESS_NAME,
-        help=f"目标进程名（默认: {DEFAULT_PROCESS_NAME}）",
+        default=None,
+        help=f"目标进程名（默认读取配置或 {DEFAULT_PROCESS_NAME}）",
     )
     parser.add_argument(
         "--list",
@@ -573,7 +314,7 @@ def main() -> int:
     parser.add_argument(
         "--interval",
         type=int,
-        default=120,
+        default=None,
         help="兜底扫描间隔（毫秒，默认 120）",
     )
     parser.add_argument(
@@ -581,49 +322,89 @@ def main() -> int:
         action="store_true",
         help="静默模式（不打印日志）",
     )
+
+    # v0.2 控制指令（转发给运行中的守护实例）
+    ctrl = parser.add_mutually_exclusive_group()
+    ctrl.add_argument("--on", action="store_true", help="开启运行中实例的隐藏开关")
+    ctrl.add_argument("--off", action="store_true", help="暂停运行中实例的隐藏并恢复窗口")
+    ctrl.add_argument("--toggle", action="store_true", help="切换运行中实例的隐藏开关")
+    ctrl.add_argument("--status", action="store_true", help="查询运行中实例的 JSON 状态")
+    ctrl.add_argument("--quit", action="store_true", help="通知运行中实例优雅退出并恢复窗口")
+
+    tray_group = parser.add_mutually_exclusive_group()
+    tray_group.add_argument("--tray", action="store_true", help="强制启用系统托盘图标")
+    tray_group.add_argument("--no-tray", action="store_true", help="禁用系统托盘图标")
+    return parser
+
+
+def main() -> int:
+    init_dpi_awareness()
+    cfg = load_config()
+    parser = build_parser()
     args = parser.parse_args()
 
+    # 1. IPC 控制指令
+    if args.on:
+        return _dispatch_ipc_client("on", args.quiet)
+    if args.off:
+        return _dispatch_ipc_client("off", args.quiet)
+    if args.toggle:
+        return _dispatch_ipc_client("toggle", args.quiet)
+    if args.status:
+        return _dispatch_ipc_client("status", args.quiet)
+    if args.quit:
+        return _dispatch_ipc_client("quit", args.quiet)
+
+    target_process = (args.process or cfg.target_process).lower()
+    aggressive = True if args.aggressive else cfg.aggressive
+    match_all = True if args.all_visible else cfg.match_all_visible
+    interval_ms = args.interval if args.interval is not None else cfg.scan_interval_ms
+
+    # 2. 一次性查询 / 恢复 / 单次隐藏
     if args.list:
-        return cmd_list(args.process, args.all_visible)
+        return cmd_list(
+            target_process,
+            match_all,
+            whitelist_classes=cfg.whitelist_classes,
+            denylist_classes=cfg.denylist_classes,
+        )
 
     if args.restore:
-        hider = OverlayHider(
-            target_process=args.process,
-            match_all_visible=args.all_visible,
-            quiet=args.quiet,
+        return cmd_restore(
+            target_process,
+            match_all,
+            aggressive,
+            args.quiet,
+            whitelist_classes=cfg.whitelist_classes,
+            denylist_classes=cfg.denylist_classes,
         )
-        for info in hider.enum_windows(only_target=True):
-            if info.class_name == KNOWN_CURSOR_CLASS or info.visible:
-                user32.SetWindowRgn(info.hwnd, None, True)
-                if info.ex_style & WS_EX_LAYERED:
-                    user32.SetLayeredWindowAttributes(info.hwnd, 0, 255, LWA_ALPHA)
-                if args.aggressive:
-                    user32.ShowWindow(info.hwnd, SW_SHOWNOACTIVATE)
-                hider.log(f"已尝试恢复 HWND=0x{info.hwnd:X} CLS='{info.class_name}'")
-        return 0
 
     if args.once:
-        hider = OverlayHider(
-            target_process=args.process,
-            aggressive=args.aggressive,
-            match_all_visible=args.all_visible,
+        hider = OverlayHider.from_config(
+            cfg,
             quiet=args.quiet,
+            aggressive_override=aggressive,
+            match_all_override=match_all,
+            target_override=target_process,
+            enabled_override=True,
         )
-        count = hider.scan_once()
+        count = hider.scan_once(force=True)
         hider.log(f"单次扫描完成，处理了 {count} 个覆盖层窗口。")
         return 0
 
+    # 3. 守护进程模式
     mutex = ensure_single_instance()
     if mutex is None:
         if not args.quiet:
-            print("codex-overlay-hider 已在运行中，跳过重复启动。")
+            print("codex-overlay-hider 已在运行中，可使用 --status / --toggle / --quit 控制。")
         return 0
 
-    hider = OverlayHider(
-        target_process=args.process,
-        aggressive=args.aggressive,
-        match_all_visible=args.all_visible,
+    hider = OverlayHider.from_config(
+        cfg,
         quiet=args.quiet,
+        aggressive_override=aggressive,
+        match_all_override=match_all,
+        target_override=target_process,
     )
 
     def handle_stop(signum, frame):
@@ -632,11 +413,16 @@ def main() -> int:
     signal.signal(signal.SIGINT, handle_stop)
     signal.signal(signal.SIGTERM, handle_stop)
 
+    enable_tray = cfg.enable_tray
+    if args.tray:
+        enable_tray = True
+    elif args.no_tray:
+        enable_tray = False
+
     try:
-        hider.run(scan_interval_ms=args.interval)
+        return run_daemon(hider, scan_interval_ms=interval_ms, enable_tray=enable_tray)
     finally:
-        kernel32.CloseHandle(mutex)
-    return 0
+        close_mutex(mutex)
 
 
 if __name__ == "__main__":

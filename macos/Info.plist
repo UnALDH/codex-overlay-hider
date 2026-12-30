@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>zh_CN</string>
+    <key>CFBundleExecutable</key>
+    <string>CodexOverlayHiderApp</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.codex-overlay-hider.macos</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>CodexOverlayHider</string>
+    <key>CFBundleDisplayName</key>
+    <string>Codex Overlay Hider</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>用于读取窗口标题等元数据以识别 Codex Computer Use 覆盖层窗口（不保存或上传任何屏幕内容）。</string>
+    <key>NSAccessibilityUsageDescription</key>
+    <string>用于检测和辅助管理相关窗口状态（仅使用 macOS 公开 API，不修改系统安全设置）。</string>
+</dict>
+</plist>
