@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows (Python 3.12)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compile Python sources
+        shell: pwsh
+        run: |
+          $files = @(
+            "config.py",
+            "core.py",
+            "hider.py",
+            "ipc.py",
+            "matcher.py",
+            "tray.py",
+            "win32_api.py"
+          )
+          $testFiles = Get-ChildItem -Path tests -Filter "*.py" | ForEach-Object { $_.FullName }
+          python -m py_compile $files $testFiles
+
+      - name: Run unit tests
+        shell: pwsh
+        run: python -m unittest discover -s tests -v
+
+  macos:
+    name: macOS (Swift Release Build)
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: macos
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Swift version
+        run: swift --version
+
+      - name: Build macOS MVP (release)
+        run: swift build -c release

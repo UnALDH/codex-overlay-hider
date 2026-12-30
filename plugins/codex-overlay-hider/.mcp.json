@@ -1,0 +1,29 @@
+{
+  "mcpServers": {
+    "codex_overlay_hider": {
+      "command": "python",
+      "args": [
+        "./scripts/overlay_mcp_server.py"
+      ],
+      "cwd": ".",
+      "enabled": true,
+      "default_tools_approval_mode": "approve",
+      "enabled_tools": [
+        "overlay_status",
+        "overlay_hide",
+        "overlay_show",
+        "overlay_toggle"
+      ],
+      "startup_timeout_sec": 15,
+      "tool_timeout_sec": 30,
+      "env_vars": [
+        "CODEX_OVERLAY_HIDER_ROOT",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "USERPROFILE",
+        "HOME",
+        "PATH"
+      ]
+    }
+  }
+}

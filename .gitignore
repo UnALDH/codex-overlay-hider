@@ -13,3 +13,4 @@ macos/.build/
 *.xcworkspace/
 macos/Package.resolved
 DerivedData/
+dist/

@@ -1,0 +1,39 @@
+{
+  "name": "codex-overlay-hider",
+  "version": "0.3.0",
+  "description": "Control codex-overlay-hider from Codex conversations to hide or restore the Computer Use blue border and virtual cursor overlay.",
+  "author": {
+    "name": "codex-overlay-hider contributors"
+  },
+  "license": "MIT",
+  "keywords": [
+    "codex",
+    "computer-use",
+    "overlay",
+    "hider",
+    "windows",
+    "macos",
+    "cursor"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Overlay Hider",
+    "shortDescription": "Toggle Computer Use overlay visibility",
+    "longDescription": "Provides MCP tools (overlay_status, overlay_hide, overlay_show, overlay_toggle) and an explicit skill to control the local codex-overlay-hider daemon without modifying Codex itself.",
+    "developerName": "codex-overlay-hider contributors",
+    "category": "Productivity",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Check the current codex-overlay-hider status",
+      "Hide the Computer Use overlay",
+      "Show the Computer Use overlay again"
+    ],
+    "brandColor": "#2563EB",
+    "screenshots": []
+  }
+}

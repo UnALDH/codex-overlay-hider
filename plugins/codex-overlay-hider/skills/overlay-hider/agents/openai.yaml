@@ -1,0 +1,7 @@
+interface:
+  display_name: "Overlay Hider"
+  short_description: "Check, hide, show, or toggle the Codex Computer Use overlay."
+  default_prompt: "Check the codex-overlay-hider status."
+
+policy:
+  allow_implicit_invocation: false

@@ -1,0 +1,156 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version tag (e.g. v0.3.0)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build Windows Portable Package
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: meta
+        shell: pwsh
+        run: |
+          $ver = "${{ inputs.version }}"
+          if ([string]::IsNullOrWhiteSpace($ver)) {
+            $refName = "${{ github.ref_name }}"
+            if ($refName -match "^v") {
+              $ver = $refName
+            } else {
+              $ver = "v0.0.0-manual"
+            }
+          }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run unit tests
+        shell: pwsh
+        run: python -m unittest discover -s tests -v
+
+      - name: Build Windows zip package
+        shell: pwsh
+        run: .\scripts\build_release_windows.ps1 -Version "${{ steps.meta.outputs.version }}"
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: dist/codex-overlay-hider-windows-*.zip
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS Package
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: meta
+        run: |
+          VER="${{ inputs.version }}"
+          if [ -z "$VER" ]; then
+            if [[ "${{ github.ref_name }}" == v* ]]; then
+              VER="${{ github.ref_name }}"
+            else
+              VER="v0.0.0-manual"
+            fi
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Show Swift version
+        run: swift --version
+
+      - name: Build macOS MVP (release)
+        working-directory: macos
+        run: swift build -c release
+
+      - name: Assemble macOS bundle and zip
+        run: |
+          set -euo pipefail
+          VER="${{ steps.meta.outputs.version }}"
+          STAGE="dist/codex-overlay-hider-macos-${VER}"
+          APP_DIR="${STAGE}/CodexOverlayHider.app/Contents"
+          mkdir -p "${APP_DIR}/MacOS"
+
+          cp "macos/.build/release/CodexOverlayHiderApp" "${APP_DIR}/MacOS/CodexOverlayHiderApp"
+          chmod +x "${APP_DIR}/MacOS/CodexOverlayHiderApp"
+          cp "macos/Info.plist" "${APP_DIR}/Info.plist"
+
+          cp "macos/.build/release/codex-overlay-hider" "${STAGE}/codex-overlay-hider"
+          chmod +x "${STAGE}/codex-overlay-hider"
+
+          cp "macos/README.md" "${STAGE}/README.md"
+          if [ -f "LICENSE" ]; then
+            cp "LICENSE" "${STAGE}/LICENSE"
+          fi
+
+          (cd dist && zip -r "codex-overlay-hider-macos-${VER}.zip" "codex-overlay-hider-macos-${VER}")
+          rm -rf "${STAGE}"
+          ls -lh dist/
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-release
+          path: dist/codex-overlay-hider-macos-*.zip
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs:
+      - build-windows
+      - build-macos
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-release
+          path: release-assets
+
+      - name: Download macOS artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-release
+          path: release-assets
+
+      - name: List release assets
+        run: ls -lh release-assets
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            release-assets/*.zip
+          body: |
+            ## 下载说明 / Downloads
+
+            - **`codex-overlay-hider-windows-${{ github.ref_name }}.zip`** — **Windows 免编译便携包**（零第三方依赖，需系统已安装 Python 3）。解压后双击 `start_silent.bat`（无黑框 + 系统托盘开关）或 `start_debug.bat`（带日志）即可使用，运行 `stop.bat` 优雅退出并恢复窗口。支持 `codex-computer-use.exe` 与 `codex-computer-use-swift.exe`（含 `WS_EX_NOREDIRECTIONBITMAP` 覆盖层）。
+            - **`codex-overlay-hider-macos-${{ github.ref_name }}.zip`** — **macOS 原生包**（含 `CodexOverlayHider.app` 菜单栏应用与 `codex-overlay-hider` CLI，在 GitHub `macos-latest` runner 构建；若本机架构与 runner 不同，请在 `macos/` 目录执行 `swift build -c release` 本地编译）。注意：默认开启 SIP 的标准 macOS 不允许跨进程零侵入修改另一进程的覆盖层透明度，macOS 版采用公开 API 提供检测、录屏排除辅助与残留辅助进程清理。
