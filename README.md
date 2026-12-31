@@ -2,7 +2,11 @@
 
 零侵入隐藏 Windows 上 Codex Computer Use 的**蓝色边框（display overlay）**和**虚拟鼠标（cursor overlay）**，不修改 Codex 的任何文件。
 
-## 使用方法（普通用户无需装 Go 或 Python）
+## 做这个项目的原因
+
+平时让 Codex 帮忙截图时，蓝框和虚拟鼠标太显眼、别人一眼就能看出来，所以做了这个零侵入小工具。
+
+## 使用方法（无需装 Go 或 Python）
 
 1. 到 GitHub **Releases** 下载 `codex-overlay-hider-windows-*.zip` 并解压（内含原生静态编译 `.exe`，双击即用，无需安装任何运行环境）。
 2. 双击 **`codex-overlay-hider.exe`**（无黑框常驻系统托盘）。
