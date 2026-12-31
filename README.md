@@ -1,10 +1,10 @@
 # codex-overlay-hider
 
-零侵入隐藏 Codex Computer Use 的**蓝色边框（display overlay）**和**虚拟鼠标（cursor overlay）**，不修改 Codex 的任何文件、能力或逻辑。
+零侵入隐藏Codex Computer Use的**蓝色边框（display overlay）**和**虚拟鼠标（cursor overlay）**，不修改 Codex 的任何文件，完整地保留其逻辑与能力。
 
 ## 做这个项目的原因
 
-因为平时让 Codex 干活和帮忙截图时，蓝框和虚拟鼠标太显眼、一眼能看出来，所以做了这个零侵入小工具。
+平时让 Codex 帮忙截图时，蓝框和虚拟鼠标太显眼、别人一眼就能看出来，所以做了这个零侵入小工具。
 
 ## 当前支持状态
 
