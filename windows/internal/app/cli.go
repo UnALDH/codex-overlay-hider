@@ -14,7 +14,6 @@ import (
 	"github.com/UnALDH/codex-overlay-hider/windows/internal/ipc"
 	"github.com/UnALDH/codex-overlay-hider/windows/internal/ledger"
 	"github.com/UnALDH/codex-overlay-hider/windows/internal/logging"
-	"github.com/UnALDH/codex-overlay-hider/windows/internal/mcp"
 	"github.com/UnALDH/codex-overlay-hider/windows/internal/tray"
 	"github.com/UnALDH/codex-overlay-hider/windows/internal/version"
 )
@@ -54,15 +53,6 @@ func RunDaemon() int {
 	return 0
 }
 
-// RunMCPStdio 运行标准 IO MCP Server（不依赖终端窗口，适合 -H=windowsgui 直通管道）。
-func RunMCPStdio(in io.Reader, out io.Writer) int {
-	srv := mcp.NewServer(callToolViaIPC)
-	if err := srv.Serve(in, out); err != nil {
-		return 1
-	}
-	return 0
-}
-
 func elevatedDeniedStatus() version.StatusResponse {
 	paths := config.DefaultPaths()
 	cfg, _ := config.LoadConfigReadOnly(paths.ConfigFile)
@@ -82,71 +72,6 @@ func elevatedDeniedStatus() version.StatusResponse {
 		Error:             "ipc_access_denied_daemon_elevated",
 		Message:           "守护进程可能以管理员权限运行，请以相同权限运行 CLI 或通过托盘/热键控制",
 		Autostart:         config.IsAutostartEnabled(),
-	}
-}
-
-func callToolViaIPC(name string, _ map[string]any) (any, bool) {
-	switch name {
-	case "overlay_status":
-		resp, err := ipc.Send("", ipc.Request{Cmd: "status"}, 1500*time.Millisecond)
-		if err != nil {
-			if errors.Is(err, ipc.ErrAccessDenied) {
-				return elevatedDeniedStatus(), false
-			}
-			return offlineStatus("daemon_not_running"), true
-		}
-		return resp, resp.OK
-	case "overlay_hide":
-		resp, err := ipc.Send("", ipc.Request{Cmd: "hide"}, 2000*time.Millisecond)
-		if err != nil {
-			if errors.Is(err, ipc.ErrAccessDenied) {
-				return elevatedDeniedStatus(), false
-			}
-			return offlineStatus(err.Error()), false
-		}
-		return resp, resp.OK
-	case "overlay_show":
-		resp, err := ipc.Send("", ipc.Request{Cmd: "show"}, 2000*time.Millisecond)
-		if err != nil {
-			if errors.Is(err, ipc.ErrAccessDenied) {
-				return elevatedDeniedStatus(), false
-			}
-			return offlineStatus(err.Error()), false
-		}
-		return resp, resp.OK
-	case "overlay_toggle":
-		resp, err := ipc.Send("", ipc.Request{Cmd: "toggle"}, 2000*time.Millisecond)
-		if err != nil {
-			if errors.Is(err, ipc.ErrAccessDenied) {
-				return elevatedDeniedStatus(), false
-			}
-			return offlineStatus(err.Error()), false
-		}
-		return resp, resp.OK
-	case "overlay_restore":
-		resp, err := ipc.Send("", ipc.Request{Cmd: "restore"}, 2000*time.Millisecond)
-		if err != nil {
-			if errors.Is(err, ipc.ErrAccessDenied) {
-				return elevatedDeniedStatus(), false
-			}
-			// 守护未运行时离线通过四元组账本安全恢复。
-			sum := offlineRestore()
-			st := offlineStatus(fmt.Sprintf("offline_restore restored=%d skipped=%d errors=%d", sum.Restored, sum.Skipped, len(sum.Errors)))
-			st.OK = len(sum.Errors) == 0
-			return st, st.OK
-		}
-		return resp, resp.OK
-	case "overlay_diagnose":
-		resp, err := ipc.Send("", ipc.Request{Cmd: "diagnose"}, 2500*time.Millisecond)
-		if err != nil {
-			if errors.Is(err, ipc.ErrAccessDenied) {
-				return elevatedDeniedStatus(), false
-			}
-			return offlineDiagnose(), true
-		}
-		return resp, resp.OK
-	default:
-		return offlineStatus("unknown_tool:" + name), false
 	}
 }
 
@@ -245,8 +170,6 @@ func RunCLI(args []string, stdout, stderr io.Writer) int {
 				i++
 				argVal = args[i]
 			}
-		case "--mcp-stdio":
-			return RunMCPStdio(os.Stdin, stdout)
 		default:
 			fmt.Fprintf(stderr, "未知参数: %s\n", args[i])
 			printHelp(stderr)
@@ -486,7 +409,6 @@ func printHelp(w io.Writer) {
   --autostart <on|off>    开关开机自启动（HKCU Run）
   --reload                热重载 config.json 与 rules.json
   --quit                  优雅退出守护并恢复窗口
-  --mcp-stdio             直通 stdio MCP Server
   --version               显示版本号
   --help                  显示本帮助
 `, version.Version)

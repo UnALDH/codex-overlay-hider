@@ -6,43 +6,23 @@ on:
       - "v*"
   workflow_dispatch:
     inputs:
-      version:
-        description: "Release version tag (e.g. v0.4.0)"
-        required: false
+      tag:
+        description: "Release tag (e.g. v0.4.0)"
+        required: true
         type: string
 
 permissions:
   contents: read
 
 jobs:
-  build-windows:
-    name: Build Windows Native + Legacy Dual-Track Package
+  build-and-publish:
+    name: Build Windows Release
     runs-on: windows-latest
-    outputs:
-      version: ${{ steps.meta.outputs.version }}
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Resolve version
-        id: meta
-        shell: pwsh
-        run: |
-          $ver = "${{ inputs.version }}"
-          if ([string]::IsNullOrWhiteSpace($ver)) {
-            $refName = "${{ github.ref_name }}"
-            if ($refName -match "^v") {
-              $ver = $refName
-            } else {
-              $ver = "v0.0.0-manual"
-            }
-          }
-          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -50,157 +30,36 @@ jobs:
           go-version-file: windows/go.mod
           cache: false
 
-      - name: Run Go vet and tests
+      - name: Verify Go tests
         working-directory: windows
-        shell: pwsh
         run: |
           go vet ./...
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go test -v -count=1 ./...
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Build Windows zip package and SHA256SUMS.txt
-        shell: pwsh
-        run: .\scripts\build_release_windows.ps1 -Version "${{ steps.meta.outputs.version }}"
-
-      - name: Run legacy Python & MCP plugin regression tests
-        shell: pwsh
-        run: python -m unittest tests/test_windows_v02.py tests/test_plugin_mcp.py -v
-
-      - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-release
-          path: dist/codex-overlay-hider-windows-*.zip
-          if-no-files-found: error
-
-  build-macos:
-    name: Build macOS Package
-    runs-on: macos-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Resolve version
+      - name: Resolve version tag
         id: meta
+        shell: pwsh
         run: |
-          VER="${{ inputs.version }}"
-          if [ -z "$VER" ]; then
-            if [[ "${{ github.ref_name }}" == v* ]]; then
-              VER="${{ github.ref_name }}"
-            else
-              VER="v0.0.0-manual"
-            fi
-          fi
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $ver = $tag.TrimStart("v")
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "version=$ver" >> $env:GITHUB_OUTPUT
 
-      - name: Show Swift version
-        run: swift --version
-
-      - name: Build macOS package (release)
-        working-directory: macos
-        run: swift build -c release
-
-      - name: Run Swift unit tests
-        working-directory: macos
-        run: swift test
-
-      - name: Assemble macOS bundle and zip
+      - name: Build release zip and SHA256SUMS
+        shell: pwsh
         run: |
-          set -euo pipefail
-          VER="${{ steps.meta.outputs.version }}"
-          STAGE="dist/codex-overlay-hider-macos-${VER}"
-          APP_DIR="${STAGE}/CodexOverlayHider.app/Contents"
-          mkdir -p "${APP_DIR}/MacOS"
+          pwsh -ExecutionPolicy Bypass -File scripts/build_release_windows.ps1 -Version "${{ steps.meta.outputs.version }}"
 
-          cp "macos/.build/release/CodexOverlayHiderApp" "${APP_DIR}/MacOS/CodexOverlayHiderApp"
-          chmod +x "${APP_DIR}/MacOS/CodexOverlayHiderApp"
-          cp "macos/Info.plist" "${APP_DIR}/Info.plist"
-
-          cp "macos/.build/release/codex-overlay-hider" "${STAGE}/codex-overlay-hider"
-          chmod +x "${STAGE}/codex-overlay-hider"
-
-          # 附带本地 Codex Marketplace 插件，并将 CLI 放入插件 bin/ 目录以开箱探测命中
-          for DIR in .agents plugins; do
-            if [ -d "${DIR}" ]; then
-              mkdir -p "${STAGE}/${DIR}"
-              rsync -a --exclude='__pycache__' --exclude='*.pyc' --exclude='.git' --exclude='tests' "${DIR}/" "${STAGE}/${DIR}/"
-            fi
-          done
-          if [ -d "${STAGE}/plugins/codex-overlay-hider" ]; then
-            mkdir -p "${STAGE}/plugins/codex-overlay-hider/bin"
-            cp "macos/.build/release/codex-overlay-hider" "${STAGE}/plugins/codex-overlay-hider/bin/codex-overlay-hider"
-            chmod +x "${STAGE}/plugins/codex-overlay-hider/bin/codex-overlay-hider"
-          fi
-
-          cp "macos/README.md" "${STAGE}/README.md"
-          if [ -f "ROADMAP.md" ]; then
-            cp "ROADMAP.md" "${STAGE}/ROADMAP.md"
-          fi
-          if [ -f "LICENSE" ]; then
-            cp "LICENSE" "${STAGE}/LICENSE"
-          fi
-
-          (cd dist && zip -r "codex-overlay-hider-macos-${VER}.zip" "codex-overlay-hider-macos-${VER}")
-          rm -rf "${STAGE}"
-          ls -lh dist/
-
-      - name: Upload macOS artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos-release
-          path: dist/codex-overlay-hider-macos-*.zip
-          if-no-files-found: error
-
-  publish-release:
-    name: Publish GitHub Release
-    needs:
-      - build-windows
-      - build-macos
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Download Windows artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: windows-release
-          path: release-assets
-
-      - name: Download macOS artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: macos-release
-          path: release-assets
-
-      - name: Generate and verify SHA256SUMS.txt
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
         run: |
-          set -euo pipefail
-          cd release-assets
-          sha256sum *.zip > SHA256SUMS.txt
-          sha256sum -c SHA256SUMS.txt
-          ls -lh
-          cat SHA256SUMS.txt
-
-      - name: Create or update GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          generate_release_notes: true
-          files: |
-            release-assets/*.zip
-            release-assets/SHA256SUMS.txt
-          body: |
-            ## 下载说明 / Downloads
-
-            - **`codex-overlay-hider-windows-${{ github.ref_name }}.zip`** — **Windows 免 Python 原生双轨包（v0.4.0）**：内含零依赖 Go 原生守护 `codex-overlay-hider.exe`（无黑框托盘 + 热键 + `--mcp-stdio`）、控制台工具 `codex-overlay-hider-cli.exe`、Codex 本地插件与 `scripts/install_codex_plugin.ps1` 安装脚本，同时原位保留旧版 Python 脚本与 `.bat` 作为双轨过渡兜底。支持四元组持久化 Restore Ledger、纳入 `Skydive.exe`（`uiAccess="true"`）识别与 UIPI 降级提示。
-            - **`codex-overlay-hider-macos-${{ github.ref_name }}.zip`** — **macOS 原生包（v0.4.0）**：含 `CodexOverlayHider.app`（`0.4.0`）、`codex-overlay-hider` CLI（内置 `ScreenCaptureKit` 洁净截图 PNG / 录屏 MP4 与残留辅助进程清理）、本地 Codex 插件及 `README.md`。若本机架构与 CI runner 不同，请在 `macos/` 目录执行 `swift build -c release`。
-            - **`SHA256SUMS.txt`** — 上述压缩包的 SHA-256 校验文件。
-
-            ### 完整性校验
-
-            - Windows (PowerShell): `Get-FileHash codex-overlay-hider-windows-${{ github.ref_name }}.zip -Algorithm SHA256`
-            - macOS: `shasum -a 256 -c SHA256SUMS.txt --ignore-missing`
-
-            > 说明：当前发布二进制未进行商业代码签名 / Apple 公证，Windows 首次运行可能触发 SmartScreen“未知发布者”提示，macOS 首次打开 `.app` 可能需要在「系统设置 → 隐私与安全性」中放行。
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $files = Get-ChildItem dist | ForEach-Object { $_.FullName }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $files --clobber
+          } else {
+            gh release create $tag $files --title $tag --generate-notes
+          }

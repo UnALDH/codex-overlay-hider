@@ -1,7 +1,0 @@
-interface:
-  display_name: "Overlay Hider"
-  short_description: "Hide, restore, diagnose, or capture around the Codex Computer Use overlay."
-  default_prompt: "Check the codex-overlay-hider status."
-
-policy:
-  allow_implicit_invocation: false

@@ -2,47 +2,12 @@ name: CI
 
 on:
   push:
-    branches:
-      - main
+    branches: ["main"]
   pull_request:
-
-permissions:
-  contents: read
+    branches: ["main"]
 
 jobs:
   windows:
-    name: Windows (Python 3.12 Legacy)
-    runs-on: windows-latest
-    steps:
-      - name: Checkout repository
-        # 暂保留 v4 以确保与当前 runner 兼容（已知会提示 Node.js 20 弃用告警，后续统一评估升级）
-        uses: actions/checkout@v4
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Compile Python sources
-        shell: pwsh
-        run: |
-          $files = @(
-            "config.py",
-            "core.py",
-            "hider.py",
-            "ipc.py",
-            "matcher.py",
-            "tray.py",
-            "win32_api.py"
-          )
-          $testFiles = Get-ChildItem -Path tests -Filter "*.py" | ForEach-Object { $_.FullName }
-          python -m py_compile $files $testFiles
-
-      - name: Run unit tests (legacy Windows & MCP plugin)
-        shell: pwsh
-        run: python -m unittest tests/test_windows_v02.py tests/test_plugin_mcp.py -v
-
-  windows-go:
     name: Windows (Go Native)
     runs-on: windows-latest
     defaults:
@@ -58,40 +23,14 @@ jobs:
           go-version-file: windows/go.mod
           cache: false
 
-      - name: Show Go version
-        run: go version
-
       - name: Run go vet
         run: go vet ./...
 
-      - name: Run Go unit and Win32 pixel integration tests
+      - name: Run unit and Win32 integration tests
         run: go test -v -count=1 ./...
 
-      - name: Build native Windows executables
-        shell: pwsh
+      - name: Build native executables
         run: |
-          New-Item -ItemType Directory -Path bin -Force | Out-Null
-          go build -trimpath "-ldflags=-s -w -H=windowsgui" -o bin/codex-overlay-hider.exe ./cmd/codex-overlay-hider
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go build -trimpath "-ldflags=-s -w" -o bin/codex-overlay-hider-cli.exe ./cmd/codex-overlay-hider-cli
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-Item bin/*.exe | Format-Table Name, Length -AutoSize
-
-  macos:
-    name: macOS (Swift Release Build & Test)
-    runs-on: macos-latest
-    defaults:
-      run:
-        working-directory: macos
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Show Swift version
-        run: swift --version
-
-      - name: Build macOS package (release)
-        run: swift build -c release
-
-      - name: Run Swift unit tests
-        run: swift test
+          New-Item -ItemType Directory -Force -Path bin | Out-Null
+          go build -trimpath -ldflags="-s -w -H=windowsgui" -o bin/codex-overlay-hider.exe ./cmd/codex-overlay-hider
+          go build -trimpath -ldflags="-s -w" -o bin/codex-overlay-hider-cli.exe ./cmd/codex-overlay-hider-cli
