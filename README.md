@@ -28,7 +28,7 @@
   2. 管理员模式下命名管道受 Windows `NO_WRITE_UP` 保护，直接用**托盘或热键**控制，或用同样以管理员权限打开的终端运行 CLI。
 - **诚实说明**：目前已在真实 Win32 合成窗口（含 `WS_EX_NOREDIRECTIONBITMAP` 与 `WS_EX_LAYERED`）完成像素级自动测试；**尚未在真实运行态 `Skydive.exe` 上实测**。此外，可执行文件未做商业代码签名，首次运行可能弹出 SmartScreen 提示（可对照 `SHA256SUMS.txt` 校验压缩包）。
 
-## 开发者从源码构建（仅改代码需要 Go）
+## 开发者从源码构建
 
 ```powershell
 cd windows
