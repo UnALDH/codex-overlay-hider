@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version tag (e.g. v0.3.0)"
+        description: "Release version tag (e.g. v0.4.0)"
         required: false
         type: string
 
@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build-windows:
-    name: Build Windows Portable Package
+    name: Build Windows Native + Legacy Dual-Track Package
     runs-on: windows-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
@@ -44,13 +44,28 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Run unit tests
-        shell: pwsh
-        run: python -m unittest discover -s tests -v
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: windows/go.mod
+          cache: false
 
-      - name: Build Windows zip package
+      - name: Run Go vet and tests
+        working-directory: windows
+        shell: pwsh
+        run: |
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -v -count=1 ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Windows zip package and SHA256SUMS.txt
         shell: pwsh
         run: .\scripts\build_release_windows.ps1 -Version "${{ steps.meta.outputs.version }}"
+
+      - name: Run legacy Python & MCP plugin regression tests
+        shell: pwsh
+        run: python -m unittest tests/test_windows_v02.py tests/test_plugin_mcp.py -v
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
@@ -82,9 +97,13 @@ jobs:
       - name: Show Swift version
         run: swift --version
 
-      - name: Build macOS MVP (release)
+      - name: Build macOS package (release)
         working-directory: macos
         run: swift build -c release
+
+      - name: Run Swift unit tests
+        working-directory: macos
+        run: swift test
 
       - name: Assemble macOS bundle and zip
         run: |
@@ -101,7 +120,23 @@ jobs:
           cp "macos/.build/release/codex-overlay-hider" "${STAGE}/codex-overlay-hider"
           chmod +x "${STAGE}/codex-overlay-hider"
 
+          # 附带本地 Codex Marketplace 插件，并将 CLI 放入插件 bin/ 目录以开箱探测命中
+          for DIR in .agents plugins; do
+            if [ -d "${DIR}" ]; then
+              mkdir -p "${STAGE}/${DIR}"
+              rsync -a --exclude='__pycache__' --exclude='*.pyc' --exclude='.git' --exclude='tests' "${DIR}/" "${STAGE}/${DIR}/"
+            fi
+          done
+          if [ -d "${STAGE}/plugins/codex-overlay-hider" ]; then
+            mkdir -p "${STAGE}/plugins/codex-overlay-hider/bin"
+            cp "macos/.build/release/codex-overlay-hider" "${STAGE}/plugins/codex-overlay-hider/bin/codex-overlay-hider"
+            chmod +x "${STAGE}/plugins/codex-overlay-hider/bin/codex-overlay-hider"
+          fi
+
           cp "macos/README.md" "${STAGE}/README.md"
+          if [ -f "ROADMAP.md" ]; then
+            cp "ROADMAP.md" "${STAGE}/ROADMAP.md"
+          fi
           if [ -f "LICENSE" ]; then
             cp "LICENSE" "${STAGE}/LICENSE"
           fi
@@ -139,8 +174,14 @@ jobs:
           name: macos-release
           path: release-assets
 
-      - name: List release assets
-        run: ls -lh release-assets
+      - name: Generate and verify SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum *.zip > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
 
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v2
@@ -149,8 +190,17 @@ jobs:
           generate_release_notes: true
           files: |
             release-assets/*.zip
+            release-assets/SHA256SUMS.txt
           body: |
             ## 下载说明 / Downloads
 
-            - **`codex-overlay-hider-windows-${{ github.ref_name }}.zip`** — **Windows 免编译便携包**（零第三方依赖，需系统已安装 Python 3）。解压后双击 `start_silent.bat`（无黑框 + 系统托盘开关）或 `start_debug.bat`（带日志）即可使用，运行 `stop.bat` 优雅退出并恢复窗口。支持 `codex-computer-use.exe` 与 `codex-computer-use-swift.exe`（含 `WS_EX_NOREDIRECTIONBITMAP` 覆盖层）。
-            - **`codex-overlay-hider-macos-${{ github.ref_name }}.zip`** — **macOS 原生包**（含 `CodexOverlayHider.app` 菜单栏应用与 `codex-overlay-hider` CLI，在 GitHub `macos-latest` runner 构建；若本机架构与 runner 不同，请在 `macos/` 目录执行 `swift build -c release` 本地编译）。注意：默认开启 SIP 的标准 macOS 不允许跨进程零侵入修改另一进程的覆盖层透明度，macOS 版采用公开 API 提供检测、录屏排除辅助与残留辅助进程清理。
+            - **`codex-overlay-hider-windows-${{ github.ref_name }}.zip`** — **Windows 免 Python 原生双轨包（v0.4.0）**：内含零依赖 Go 原生守护 `codex-overlay-hider.exe`（无黑框托盘 + 热键 + `--mcp-stdio`）、控制台工具 `codex-overlay-hider-cli.exe`、Codex 本地插件与 `scripts/install_codex_plugin.ps1` 安装脚本，同时原位保留旧版 Python 脚本与 `.bat` 作为双轨过渡兜底。支持四元组持久化 Restore Ledger、纳入 `Skydive.exe`（`uiAccess="true"`）识别与 UIPI 降级提示。
+            - **`codex-overlay-hider-macos-${{ github.ref_name }}.zip`** — **macOS 原生包（v0.4.0）**：含 `CodexOverlayHider.app`（`0.4.0`）、`codex-overlay-hider` CLI（内置 `ScreenCaptureKit` 洁净截图 PNG / 录屏 MP4 与残留辅助进程清理）、本地 Codex 插件及 `README.md`。若本机架构与 CI runner 不同，请在 `macos/` 目录执行 `swift build -c release`。
+            - **`SHA256SUMS.txt`** — 上述压缩包的 SHA-256 校验文件。
+
+            ### 完整性校验
+
+            - Windows (PowerShell): `Get-FileHash codex-overlay-hider-windows-${{ github.ref_name }}.zip -Algorithm SHA256`
+            - macOS: `shasum -a 256 -c SHA256SUMS.txt --ignore-missing`
+
+            > 说明：当前发布二进制未进行商业代码签名 / Apple 公证，Windows 首次运行可能触发 SmartScreen“未知发布者”提示，macOS 首次打开 `.app` 可能需要在「系统设置 → 隐私与安全性」中放行。

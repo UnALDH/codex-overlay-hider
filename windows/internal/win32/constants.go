@@ -1,0 +1,267 @@
+package win32
+
+// 系统错误码。
+const (
+	ERROR_SUCCESS             = 0
+	ERROR_FILE_NOT_FOUND      = 2
+	ERROR_ACCESS_DENIED       = 5
+	ERROR_INVALID_HANDLE      = 6
+	ERROR_ALREADY_EXISTS      = 183
+	ERROR_MORE_DATA           = 234
+	ERROR_PIPE_BUSY           = 231
+	ERROR_BROKEN_PIPE         = 109
+	ERROR_NO_DATA             = 232
+	ERROR_PIPE_CONNECTED      = 535
+	ERROR_PIPE_LISTENING      = 536
+	ERROR_IO_PENDING          = 997
+	ERROR_TIMEOUT             = 1460
+	ERROR_HOTKEY_ALREADY_REG  = 1409
+)
+
+// 窗口样式与扩展样式。
+const (
+	GWL_STYLE   int32 = -16
+	GWL_EXSTYLE int32 = -20
+
+	WS_POPUP   uint32 = 0x80000000
+	WS_VISIBLE uint32 = 0x10000000
+	WS_CHILD   uint32 = 0x40000000
+
+	WS_EX_TOPMOST             uint32 = 0x00000008
+	WS_EX_TRANSPARENT         uint32 = 0x00000020
+	WS_EX_TOOLWINDOW          uint32 = 0x00000080
+	WS_EX_APPWINDOW           uint32 = 0x00040000
+	WS_EX_LAYERED             uint32 = 0x00080000
+	WS_EX_NOACTIVATE          uint32 = 0x08000000
+	WS_EX_NOREDIRECTIONBITMAP uint32 = 0x00200000
+)
+
+// SetWindowPos 标志与特殊 HWND。
+const (
+	SWP_NOSIZE         uint32 = 0x0001
+	SWP_NOMOVE         uint32 = 0x0002
+	SWP_NOZORDER       uint32 = 0x0004
+	SWP_NOREDRAW       uint32 = 0x0008
+	SWP_NOACTIVATE     uint32 = 0x0010
+	SWP_FRAMECHANGED   uint32 = 0x0020
+	SWP_SHOWWINDOW     uint32 = 0x0040
+	SWP_HIDEWINDOW     uint32 = 0x0080
+	SWP_NOCOPYBITS     uint32 = 0x0100
+	SWP_NOOWNERZORDER  uint32 = 0x0200
+	SWP_NOSENDCHANGING uint32 = 0x0400
+	SWP_ASYNCWINDOWPOS uint32 = 0x4000
+
+	SWP_HIDE_SAFE = SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS
+	SWP_SHOW_SAFE = SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS
+
+	HWND_TOPMOST uintptr = ^uintptr(0) // -1
+)
+
+// ShowWindow 命令。
+const (
+	SW_HIDE           = 0
+	SW_SHOWNOACTIVATE = 4
+	SW_SHOWNA         = 8
+)
+
+// 分层窗口标志。
+const (
+	LWA_COLORKEY uint32 = 0x00000001
+	LWA_ALPHA    uint32 = 0x00000002
+)
+
+// Region 返回值。
+const (
+	RGN_ERROR     = 0
+	NULLREGION    = 1
+	SIMPLEREGION  = 2
+	COMPLEXREGION = 3
+)
+
+// DWM 属性。
+const (
+	DWMWA_CLOAKED uint32 = 14
+)
+
+// WinEvent 常量。
+const (
+	WINEVENT_OUTOFCONTEXT   uint32 = 0x0000
+	WINEVENT_SKIPOWNPROCESS uint32 = 0x0002
+
+	EVENT_OBJECT_CREATE         uint32 = 0x8000
+	EVENT_OBJECT_DESTROY        uint32 = 0x8001
+	EVENT_OBJECT_SHOW           uint32 = 0x8002
+	EVENT_OBJECT_HIDE           uint32 = 0x8003
+	EVENT_OBJECT_REORDER        uint32 = 0x8004
+	EVENT_OBJECT_LOCATIONCHANGE uint32 = 0x800B
+	EVENT_OBJECT_UNCLOAKED      uint32 = 0x8018
+
+	OBJID_WINDOW int32 = 0
+	CHILDID_SELF int32 = 0
+)
+
+// 窗口消息。
+const (
+	WM_CREATE           uint32 = 0x0001
+	WM_DESTROY          uint32 = 0x0002
+	WM_PAINT            uint32 = 0x000F
+	WM_CLOSE            uint32 = 0x0010
+	WM_QUERYENDSESSION  uint32 = 0x0011
+	WM_QUIT             uint32 = 0x0012
+	WM_ENDSESSION       uint32 = 0x0016
+	WM_ERASEBKGND       uint32 = 0x0014
+	WM_DISPLAYCHANGE    uint32 = 0x007E
+	WM_COMMAND          uint32 = 0x0111
+	WM_TIMER            uint32 = 0x0113
+	WM_LBUTTONUP        uint32 = 0x0202
+	WM_RBUTTONUP        uint32 = 0x0205
+	WM_POWERBROADCAST   uint32 = 0x0218
+	WM_WTSSESSION_CHANGE uint32 = 0x02B1
+	WM_DPICHANGED       uint32 = 0x02E0
+	WM_HOTKEY           uint32 = 0x0312
+	WM_USER             uint32 = 0x0400
+
+	WM_APP_TRAYICON uint32 = WM_USER + 101
+	WM_APP_WAKE     uint32 = WM_USER + 102
+	WM_APP_QUIT     uint32 = WM_USER + 103
+)
+
+// 电源与会话事件。
+const (
+	PBT_APMSUSPEND          uintptr = 0x0004
+	PBT_APMRESUMESUSPEND    uintptr = 0x0007
+	PBT_APMRESUMEAUTOMATIC  uintptr = 0x0012
+
+	NOTIFY_FOR_THIS_SESSION uint32 = 0
+	WTS_CONSOLE_CONNECT     uintptr = 0x1
+	WTS_REMOTE_CONNECT      uintptr = 0x3
+	WTS_SESSION_LOGON       uintptr = 0x5
+	WTS_SESSION_UNLOCK      uintptr = 0x8
+)
+
+// 热键修饰符。
+const (
+	MOD_ALT      uint32 = 0x0001
+	MOD_CONTROL  uint32 = 0x0002
+	MOD_SHIFT    uint32 = 0x0004
+	MOD_WIN      uint32 = 0x0008
+	MOD_NOREPEAT uint32 = 0x4000
+)
+
+// 消息过滤。
+const (
+	MSGFLT_ALLOW uint32 = 1
+)
+
+// 消息循环与等待。
+const (
+	PM_REMOVE      uint32 = 0x0001
+	QS_ALLINPUT    uint32 = 0x04FF
+	WAIT_OBJECT_0  uint32 = 0x00000000
+	WAIT_TIMEOUT   uint32 = 0x00000102
+	WAIT_FAILED    uint32 = 0xFFFFFFFF
+	INFINITE       uint32 = 0xFFFFFFFF
+	SM_XVIRTUALSCREEN     = 76
+	SM_YVIRTUALSCREEN     = 77
+	SM_CXVIRTUALSCREEN    = 78
+	SM_CYVIRTUALSCREEN    = 79
+)
+
+// Shell_NotifyIcon 常量。
+const (
+	NIM_ADD        uint32 = 0x00000000
+	NIM_MODIFY     uint32 = 0x00000001
+	NIM_DELETE     uint32 = 0x00000002
+	NIM_SETVERSION uint32 = 0x00000004
+
+	NIF_MESSAGE uint32 = 0x00000001
+	NIF_ICON    uint32 = 0x00000002
+	NIF_TIP     uint32 = 0x00000004
+	NIF_INFO    uint32 = 0x00000010
+
+	NIIF_INFO    uint32 = 0x00000001
+	NIIF_WARNING uint32 = 0x00000002
+	NIIF_ERROR   uint32 = 0x00000003
+)
+
+// 菜单标志。
+const (
+	MF_STRING    uint32 = 0x00000000
+	MF_SEPARATOR uint32 = 0x00000800
+	MF_CHECKED   uint32 = 0x00000008
+	MF_GRAYED    uint32 = 0x00000001
+	MF_DISABLED  uint32 = 0x00000002
+
+	TPM_RIGHTBUTTON uint32 = 0x0002
+	TPM_BOTTOMALIGN uint32 = 0x0020
+	TPM_NONOTIFY    uint32 = 0x0080
+	TPM_RETURNCMD   uint32 = 0x0100
+)
+
+// 进程与令牌权限。
+const (
+	PROCESS_QUERY_LIMITED_INFORMATION uint32 = 0x1000
+	TOKEN_QUERY                       uint32 = 0x0008
+
+	TokenUser           uint32 = 1
+	TokenIntegrityLevel uint32 = 25
+	TokenUIAccess       uint32 = 26
+
+	SECURITY_MANDATORY_UNTRUSTED_RID uint32 = 0x0000
+	SECURITY_MANDATORY_LOW_RID       uint32 = 0x1000
+	SECURITY_MANDATORY_MEDIUM_RID    uint32 = 0x2000
+	SECURITY_MANDATORY_HIGH_RID      uint32 = 0x3000
+	SECURITY_MANDATORY_SYSTEM_RID    uint32 = 0x4000
+	SECURITY_MANDATORY_PROTECTED_RID uint32 = 0x5000
+)
+
+// 命名管道标志。
+const (
+	PIPE_ACCESS_DUPLEX        uint32 = 0x00000003
+	FILE_FLAG_FIRST_PIPE_INST uint32 = 0x00080000
+	FILE_FLAG_OVERLAPPED      uint32 = 0x40000000
+
+	PIPE_TYPE_BYTE             uint32 = 0x00000000
+	PIPE_READMODE_BYTE         uint32 = 0x00000000
+	PIPE_WAIT                  uint32 = 0x00000000
+	PIPE_REJECT_REMOTE_CLIENTS uint32 = 0x00000008
+
+	PIPE_UNLIMITED_INSTANCES uint32 = 255
+
+	GENERIC_READ  uint32 = 0x80000000
+	GENERIC_WRITE uint32 = 0x40000000
+	OPEN_EXISTING uint32 = 3
+)
+
+// GDI / 屏幕绘图与像素采样常量。
+const (
+	BI_RGB         uint32 = 0
+	DIB_RGB_COLORS uint32 = 0
+	SRCCOPY        uint32 = 0x00CC0020
+	PW_RENDERFULLCONTENT uint32 = 0x00000002
+
+	CS_HREDRAW uint32 = 0x0002
+	CS_VREDRAW uint32 = 0x0001
+	RDH_RECTANGLES uint32 = 1
+)
+
+// 颜色与光标。
+const (
+	IDC_ARROW uintptr = 32512
+	COLOR_WINDOW uintptr = 5
+	HWND_MESSAGE uintptr = ^uintptr(2) // -3
+)
+
+// 控制台控制事件。
+const (
+	CTRL_C_EVENT        uint32 = 0
+	CTRL_BREAK_EVENT    uint32 = 1
+	CTRL_CLOSE_EVENT    uint32 = 2
+	CTRL_LOGOFF_EVENT   uint32 = 5
+	CTRL_SHUTDOWN_EVENT uint32 = 6
+)
+
+// SD 修订版。
+const (
+	SDDL_REVISION_1 uint32 = 1
+)

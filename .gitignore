@@ -7,10 +7,23 @@ __pycache__/
 .DS_Store
 Thumbs.db
 
+# Go / Windows native builds
+windows/bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
 # macOS / Swift
 macos/.build/
 *.xcodeproj/
 *.xcworkspace/
 macos/Package.resolved
 DerivedData/
+
+# Release artifacts
 dist/
+*.zip

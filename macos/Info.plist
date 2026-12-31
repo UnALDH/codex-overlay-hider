@@ -17,9 +17,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>0.4.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>4</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>
@@ -27,8 +27,8 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>用于读取窗口标题等元数据以识别 Codex Computer Use 覆盖层窗口（不保存或上传任何屏幕内容）。</string>
+    <string>用于读取窗口标题元数据以识别 Codex Computer Use 覆盖层，并在您主动触发时通过 ScreenCaptureKit 生成排除覆盖层窗口的本地洁净截图或 MP4 录屏（不上传任何数据）。</string>
     <key>NSAccessibilityUsageDescription</key>
-    <string>用于检测和辅助管理相关窗口状态（仅使用 macOS 公开 API，不修改系统安全设置）。</string>
+    <string>用于检测和辅助查询相关标准窗口状态（仅使用 macOS 公开 API，不关闭 SIP，不注入任何进程）。</string>
 </dict>
 </plist>

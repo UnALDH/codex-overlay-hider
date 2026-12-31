@@ -3,7 +3,7 @@ import ApplicationServices
 import CoreGraphics
 
 /// TCC 隐私权限当前状态快照。
-public struct PermissionStatus: Codable, Equatable {
+public struct PermissionStatus: Codable, Equatable, Sendable {
     public let accessibilityGranted: Bool
     public let screenRecordingGranted: Bool
 
@@ -19,6 +19,77 @@ public struct PermissionStatus: Codable, Equatable {
     }
 }
 
+/// 供 `--diagnose --json` 与菜单栏排障使用的结构化诊断快照。
+public struct DiagnoseReport: Codable, Equatable, Sendable {
+    public let version: String
+    public let platform: String
+    public let osVersion: String
+    public let timestampISO8601: String
+    public let backend: String
+    public let requiresSIPDisabled: Bool
+    public let cleanCaptureSupported: Bool
+    public let cleanCaptureStrategy: String
+    public let capabilities: HideBackendCapabilities
+    public let permissions: PermissionStatus
+    public let rulesSource: String
+    public let rulesPath: String
+    public let rulesWarning: String?
+    public let lockPath: String
+    public let lockPathSafe: Bool
+    public let relatedProcessCount: Int
+    public let helperProcesses: [HelperProcessInfo]
+    public let detectedOverlayCount: Int
+    public let exclusionWindowIDs: [UInt32]
+    public let overlays: [OverlayWindowInfo]
+    public let notes: [String]
+
+    public init(
+        version: String,
+        platform: String,
+        osVersion: String,
+        timestampISO8601: String,
+        backend: String,
+        requiresSIPDisabled: Bool,
+        cleanCaptureSupported: Bool,
+        cleanCaptureStrategy: String,
+        capabilities: HideBackendCapabilities,
+        permissions: PermissionStatus,
+        rulesSource: String,
+        rulesPath: String,
+        rulesWarning: String?,
+        lockPath: String,
+        lockPathSafe: Bool,
+        relatedProcessCount: Int,
+        helperProcesses: [HelperProcessInfo],
+        detectedOverlayCount: Int,
+        exclusionWindowIDs: [UInt32],
+        overlays: [OverlayWindowInfo],
+        notes: [String]
+    ) {
+        self.version = version
+        self.platform = platform
+        self.osVersion = osVersion
+        self.timestampISO8601 = timestampISO8601
+        self.backend = backend
+        self.requiresSIPDisabled = requiresSIPDisabled
+        self.cleanCaptureSupported = cleanCaptureSupported
+        self.cleanCaptureStrategy = cleanCaptureStrategy
+        self.capabilities = capabilities
+        self.permissions = permissions
+        self.rulesSource = rulesSource
+        self.rulesPath = rulesPath
+        self.rulesWarning = rulesWarning
+        self.lockPath = lockPath
+        self.lockPathSafe = lockPathSafe
+        self.relatedProcessCount = relatedProcessCount
+        self.helperProcesses = helperProcesses
+        self.detectedOverlayCount = detectedOverlayCount
+        self.exclusionWindowIDs = exclusionWindowIDs
+        self.overlays = overlays
+        self.notes = notes
+    }
+}
+
 /// 探测与引导 macOS TCC 权限（仅调用公开 API）。
 public enum PermissionChecker {
     /// 获取当前进程的两项关键权限状态。
@@ -29,6 +100,20 @@ public enum PermissionChecker {
             accessibilityGranted: ax,
             screenRecordingGranted: sr
         )
+    }
+
+    /// 当前运行系统是否支持 ScreenCaptureKit 洁净截图/录屏（macOS 13.0+）。
+    public static func isCleanCaptureSupported() -> Bool {
+        if #available(macOS 13.0, *) {
+            return true
+        }
+        return false
+    }
+
+    /// 当前 macOS 版本字符串。
+    public static func macOSVersionString() -> String {
+        let ver = ProcessInfo.processInfo.operatingSystemVersion
+        return "\(ver.majorVersion).\(ver.minorVersion).\(ver.patchVersion)"
     }
 
     /// 触发系统“辅助功能”授权提示。
@@ -51,7 +136,7 @@ public enum PermissionChecker {
         var lines: [String] = []
         if !status.screenRecordingGranted {
             lines.append(
-                "未授予「屏幕与系统音频录制」权限：CGWindowListCopyWindowInfo 将无法读取其他进程窗口标题（kCGWindowName），但仍可读取 PID、层级与边界。"
+                "未授予「屏幕与系统音频录制」权限：CGWindowListCopyWindowInfo 将无法读取其他进程窗口标题（kCGWindowName），且 ScreenCaptureKit 洁净截图/录屏将被阻止。"
             )
         }
         if !status.accessibilityGranted {
@@ -60,7 +145,7 @@ public enum PermissionChecker {
             )
         }
         if lines.isEmpty {
-            lines.append("必要权限均已就绪。")
+            lines.append("必要 TCC 权限均已就绪。")
         }
         return lines
     }
