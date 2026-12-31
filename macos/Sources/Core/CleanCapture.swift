@@ -472,9 +472,9 @@ private final class SingleFrameStreamCapture: NSObject, SCStreamOutput, SCStream
         try streamInstance.addStreamOutput(self, type: .screen, sampleHandlerQueue: sampleQueue)
 
         return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<CGImage, Error>) in
-            stateLock.lock()
-            self.continuation = cont
-            stateLock.unlock()
+            stateLock.withLock {
+                self.continuation = cont
+            }
 
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeoutSeconds) { [weak self] in
                 self?.finish(with: .failure(CleanCaptureError.timeout("等待 ScreenCaptureKit 首帧超过 \(Int(self?.timeoutSeconds ?? 0)) 秒")))
@@ -592,9 +592,9 @@ public final class CleanRecordingSession: NSObject, SCStreamOutput, SCStreamDele
             throw CleanCaptureError.screenRecordingPermissionDenied
         }
 
-        stateLock.lock()
-        let alreadyActive = isRecording || hasStopped
-        stateLock.unlock()
+        let alreadyActive = stateLock.withLock {
+            isRecording || hasStopped
+        }
         if alreadyActive {
             throw CleanCaptureError.writerSetupFailed("录屏会话已启动或已结束，请创建新会话。")
         }
@@ -618,7 +618,7 @@ public final class CleanRecordingSession: NSObject, SCStreamOutput, SCStreamDele
         let bitrate = min(max(width * height * 4, 2_000_000), 20_000_000)
         let compressionProps: [String: Any] = [
             AVVideoAverageBitRateKey: bitrate,
-            AVVideoExpectedFrameRateKey: fps,
+            AVVideoExpectedSourceFrameRateKey: fps,
             AVVideoMaxKeyFrameIntervalKey: fps
         ]
         let videoSettings: [String: Any] = [
@@ -657,25 +657,25 @@ public final class CleanRecordingSession: NSObject, SCStreamOutput, SCStreamDele
             throw error
         }
 
-        stateLock.lock()
-        self.assetWriter = writer
-        self.videoInput = input
-        self.stream = streamInstance
-        self.activeDisplayID = context.display.displayID
-        self.activeWidth = width
-        self.activeHeight = height
-        self.matchedExcludedCount = context.excludedWindows.count
-        self.startDate = Date()
-        self.isRecording = true
-        stateLock.unlock()
+        stateLock.withLock {
+            self.assetWriter = writer
+            self.videoInput = input
+            self.stream = streamInstance
+            self.activeDisplayID = context.display.displayID
+            self.activeWidth = width
+            self.activeHeight = height
+            self.matchedExcludedCount = context.excludedWindows.count
+            self.startDate = Date()
+            self.isRecording = true
+        }
 
         do {
             try await streamInstance.startCapture()
         } catch {
-            stateLock.lock()
-            self.isRecording = false
-            self.hasStopped = true
-            stateLock.unlock()
+            stateLock.withLock {
+                self.isRecording = false
+                self.hasStopped = true
+            }
             writer.cancelWriting()
             try? FileManager.default.removeItem(at: targetURL)
             throw error
@@ -683,36 +683,58 @@ public final class CleanRecordingSession: NSObject, SCStreamOutput, SCStreamDele
     }
 
     public func stop() async throws -> CleanRecordingResult {
-        stateLock.lock()
-        if hasStopped {
-            stateLock.unlock()
+        let stopContext: (
+            activeStream: SCStream?,
+            writer: AVAssetWriter?,
+            input: AVAssetWriterInput?,
+            startedAt: Date,
+            displayIDValue: UInt32,
+            widthValue: Int,
+            heightValue: Int,
+            matchedCount: Int
+        )? = stateLock.withLock {
+            if hasStopped {
+                return nil
+            }
+            hasStopped = true
+            isRecording = false
+            let activeStream = stream
+            stream = nil
+            return (
+                activeStream,
+                assetWriter,
+                videoInput,
+                startDate ?? Date(),
+                activeDisplayID,
+                activeWidth,
+                activeHeight,
+                matchedExcludedCount
+            )
+        }
+        guard let ctx = stopContext else {
             throw CleanCaptureError.writerFailed("录屏会话已停止，不能重复调用 stop()。")
         }
-        hasStopped = true
-        isRecording = false
-        let activeStream = stream
-        stream = nil
-        let writer = assetWriter
-        let input = videoInput
-        let startedAt = startDate ?? Date()
-        let displayIDValue = activeDisplayID
-        let widthValue = activeWidth
-        let heightValue = activeHeight
-        let matchedCount = matchedExcludedCount
-        stateLock.unlock()
 
-        if let activeStream = activeStream {
+        if let activeStream = ctx.activeStream {
             try? await activeStream.stopCapture()
         }
 
         // 等待已在 videoQueue 上执行的最后一帧回调退出。
         videoQueue.sync {}
 
-        stateLock.lock()
-        let frames = frameCount
-        let sessionWasStarted = isSessionStarted
-        let errorMsg = recordedErrorMessage
-        stateLock.unlock()
+        let finalState: (frames: Int, sessionWasStarted: Bool, errorMsg: String?) = stateLock.withLock {
+            (frameCount, isSessionStarted, recordedErrorMessage)
+        }
+        let frames = finalState.frames
+        let sessionWasStarted = finalState.sessionWasStarted
+        let errorMsg = finalState.errorMsg
+        let startedAt = ctx.startedAt
+        let displayIDValue = ctx.displayIDValue
+        let widthValue = ctx.widthValue
+        let heightValue = ctx.heightValue
+        let matchedCount = ctx.matchedCount
+        let writer = ctx.writer
+        let input = ctx.input
 
         let elapsed = max(0, Date().timeIntervalSince(startedAt))
         let targetURL = outputURL.standardizedFileURL
