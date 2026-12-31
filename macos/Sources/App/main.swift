@@ -24,7 +24,7 @@ private final class SingleInstanceLock {
     }
 }
 
-let singleInstanceLock = SingleInstanceLock()
+private let singleInstanceLock = SingleInstanceLock()
 if singleInstanceLock == nil {
     fputs("CodexOverlayHiderApp 已在运行中，退出重复实例。\n", stderr)
     exit(0)
